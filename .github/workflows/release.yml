@@ -1,0 +1,52 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+      - name: The tag must match the version in the code
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have=$(sed -n 's/^var version = "\(.*\)"$/\1/p' cmd/hsub/main.go)
+          [ "$want" = "$have" ] || { echo "tag $want != version $have"; exit 1; }
+      - run: scripts/test.sh -short
+      - run: scripts/package.sh
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/hsub_*.tar.gz'
+      # Signs SHA256SUMS with an ssh key (ssh-keygen -Y, namespace hsub-release) when the repository secret
+      # HSUB_RELEASE_SIGNING_KEY exists; install.sh checks it with the public half pinned in RELEASE_PUBKEY.
+      # Without the secret the step does nothing.
+      - name: Sign SHA256SUMS
+        env:
+          SIGNING_KEY: ${{ secrets.HSUB_RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "no HSUB_RELEASE_SIGNING_KEY secret: the release is not signed"; exit 0; }
+          umask 077
+          k=$(mktemp); printf '%s\n' "$SIGNING_KEY" >"$k"
+          ssh-keygen -Y sign -f "$k" -n hsub-release dist/SHA256SUMS
+          rm -f "$k"
+          ls -l dist/SHA256SUMS.sig
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(dist/hsub_*.tar.gz dist/SHA256SUMS)
+          [ -f dist/SHA256SUMS.sig ] && files+=(dist/SHA256SUMS.sig)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --title "hsub ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
