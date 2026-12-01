@@ -1,0 +1,10 @@
+# cloudflared tunnel config for hsub. Replace the tunnel id, credentials path and hostname.
+# Set trust_proxy = true in hsub.toml: cloudflared connects from loopback and Cloudflare adds the client
+# address to X-Forwarded-For.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+ingress:
+  - hostname: sub.example.org
+    service: http://127.0.0.1:18480
+  - service: http_status:404

@@ -43,3 +43,13 @@ enabled = true`,
 		}
 	}
 }
+
+func TestExampleConfigLoads(t *testing.T) {
+	c, err := Load("../../deploy/hsub.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != "127.0.0.1:18480" || c.Cache.MaxBody != 1048576 {
+		t.Fatalf("%+v", c)
+	}
+}

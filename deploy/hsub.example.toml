@@ -1,0 +1,49 @@
+# hsub configuration. install.sh writes /etc/hsub/hsub.toml with a random base_path.
+
+# Loopback only: put nginx or cloudflared in front (see deploy/).
+listen = "127.0.0.1:18480"
+
+# The secret URL is  <public_base>/<base_path>/<token>. base_path is random, set at install.
+base_path = "CHANGE_ME_base_path"
+public_base = "https://sub.example.org"
+
+users_file = "/etc/hsub/users.json"
+
+# Trust X-Forwarded-For (its last entry) when the peer is loopback, so the rate limit sees the real client.
+trust_proxy = false
+
+# User-Agent for upstream (3x-ui) requests.
+user_agent = "v2rayNG/1.9.39"
+
+default_title = "hsub"
+default_interval = 12      # hours, when neither the upstream nor the user sets one
+reload_poll = "5s"         # users file change check (SIGHUP also reloads)
+
+[cache]
+ttl = "5m"                 # per upstream URL
+stale_max = "24h"          # serve the cached copy this long when the upstream fails
+timeout = "10s"
+max_body = 1048576         # bytes
+
+[rate]
+per_minute = 60            # per client IP, token bucket
+burst = 20
+
+[decoy]
+html_file = ""             # optional: your own 404 page (max 64 KiB)
+min_delay_ms = 20
+max_delay_ms = 200
+
+# Static lines added to every subscription (e.g. a shared fallback).
+[static]
+prepend = []
+append = []
+
+# Optional: `hsub sync` creates/updates users from the 3x-ui panel (clients with a subId).
+[xui]
+enabled = false
+panel_url = "https://panel.example.org:2053/panelpath"   # includes the panel's web base path
+credentials_file = "/etc/hsub/xui.cred"                  # mode 0600: user name on line 1, password on line 2
+sub_base = "https://panel.example.org:2096/sub"
+sub_json_base = ""                                       # e.g. https://panel.example.org:2096/json
+disable_missing = false
