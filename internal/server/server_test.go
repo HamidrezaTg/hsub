@@ -216,6 +216,10 @@ func TestStaticLinesAndDefaultInterval(t *testing.T) {
 
 func TestDecoyForEverythingElse(t *testing.T) {
 	e := newEnv(t, nil)
+	last := "A"
+	if strings.HasSuffix(e.user.Token, "A") {
+		last = "B" // one character off, never the real token
+	}
 	cases := []string{
 		e.ts.URL + "/",
 		e.ts.URL + "/sub/abc",
@@ -224,7 +228,7 @@ func TestDecoyForEverythingElse(t *testing.T) {
 		e.ts.URL + "/" + base + "/short",
 		e.ts.URL + "/" + base + "/" + e.user.Token + "x",
 		e.ts.URL + "/" + base + "/" + e.user.Token + "/",
-		e.ts.URL + "/" + base + "/" + e.user.Token[:len(e.user.Token)-1] + "A",
+		e.ts.URL + "/" + base + "/" + e.user.Token[:len(e.user.Token)-1] + last,
 		e.ts.URL + "/other/" + e.user.Token,
 		e.ts.URL + "/" + base + "/" + strings.Repeat("A", 22),
 		e.ts.URL + "/" + base + "/../" + e.user.Token,
