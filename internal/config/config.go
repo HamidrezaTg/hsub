@@ -1,0 +1,147 @@
+// Package config reads hsub.toml.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Duration is a TOML string such as "5m".
+type Duration time.Duration
+
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(strings.TrimSpace(string(b)))
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+type Decoy struct {
+	HTMLFile   string `toml:"html_file"`
+	MinDelayMS int    `toml:"min_delay_ms"`
+	MaxDelayMS int    `toml:"max_delay_ms"`
+}
+
+type Cache struct {
+	TTL      Duration `toml:"ttl"`
+	StaleMax Duration `toml:"stale_max"`
+	Timeout  Duration `toml:"timeout"`
+	MaxBody  int64    `toml:"max_body"`
+}
+
+type Rate struct {
+	PerMinute int `toml:"per_minute"`
+	Burst     int `toml:"burst"`
+}
+
+type Static struct {
+	Prepend []string `toml:"prepend"`
+	Append  []string `toml:"append"`
+}
+
+// XUI is the optional sync from a 3x-ui panel (hsub sync).
+type XUI struct {
+	Enabled         bool   `toml:"enabled"`
+	PanelURL        string `toml:"panel_url"`        // including the panel's web base path
+	CredentialsFile string `toml:"credentials_file"` // 0600; line 1 user name, line 2 password
+	SubBase         string `toml:"sub_base"`         // e.g. https://panel.example.com:2096/sub
+	SubJSONBase     string `toml:"sub_json_base"`    // optional, e.g. https://panel.example.com:2096/json
+	DisableMissing  bool   `toml:"disable_missing"`  // disable users whose subId vanished from the panel
+}
+
+type Config struct {
+	Listen        string   `toml:"listen"`
+	BasePath      string   `toml:"base_path"`
+	PublicBase    string   `toml:"public_base"`
+	UsersFile     string   `toml:"users_file"`
+	TrustProxy    bool     `toml:"trust_proxy"`
+	UserAgent     string   `toml:"user_agent"`
+	ReloadPoll    Duration `toml:"reload_poll"`
+	DefaultTitle  string   `toml:"default_title"`
+	DefaultPeriod int      `toml:"default_interval"`
+	Decoy         Decoy    `toml:"decoy"`
+	Cache         Cache    `toml:"cache"`
+	Rate          Rate     `toml:"rate"`
+	Static        Static   `toml:"static"`
+	XUI           XUI      `toml:"xui"`
+}
+
+var basePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// Defaults returns the configuration with every default filled in.
+func Defaults() Config {
+	return Config{
+		Listen:        "127.0.0.1:18480",
+		UsersFile:     "/etc/hsub/users.json",
+		UserAgent:     "v2rayNG/1.9.39",
+		ReloadPoll:    Duration(5 * time.Second),
+		DefaultTitle:  "hsub",
+		DefaultPeriod: 12,
+		Decoy:         Decoy{MinDelayMS: 20, MaxDelayMS: 200},
+		Cache: Cache{TTL: Duration(5 * time.Minute), StaleMax: Duration(24 * time.Hour),
+			Timeout: Duration(10 * time.Second), MaxBody: 1 << 20},
+		Rate: Rate{PerMinute: 60, Burst: 20},
+	}
+}
+
+// Load reads and validates a config file. Unknown keys are an error.
+func Load(path string) (*Config, error) {
+	c := Defaults()
+	md, err := toml.DecodeFile(path, &c)
+	if err != nil {
+		return nil, err
+	}
+	if u := md.Undecoded(); len(u) > 0 {
+		return nil, fmt.Errorf("%s: unknown key %s", path, u[0])
+	}
+	return &c, c.Validate()
+}
+
+func (c *Config) Validate() error {
+	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+		return fmt.Errorf("listen %q: %w", c.Listen, err)
+	}
+	if !basePathRe.MatchString(c.BasePath) {
+		return errors.New("base_path must be 6-64 characters of A-Z a-z 0-9 _ - (the installer sets a random one)")
+	}
+	if c.UsersFile == "" {
+		return errors.New("users_file is required")
+	}
+	if c.Cache.MaxBody < 1024 || c.Cache.MaxBody > 64<<20 {
+		return errors.New("cache.max_body must be between 1 KiB and 64 MiB")
+	}
+	if c.Cache.TTL.D() < 0 || c.Cache.StaleMax.D() < 0 || c.Cache.Timeout.D() <= 0 {
+		return errors.New("cache durations: ttl and stale_max must not be negative, timeout must be positive")
+	}
+	if c.Rate.PerMinute < 0 || c.Rate.Burst < 0 {
+		return errors.New("rate values must not be negative")
+	}
+	if c.Decoy.MinDelayMS < 0 || c.Decoy.MaxDelayMS < c.Decoy.MinDelayMS {
+		return errors.New("decoy delay: 0 <= min_delay_ms <= max_delay_ms")
+	}
+	if c.DefaultPeriod < 1 {
+		return errors.New("default_interval must be at least 1 (hours)")
+	}
+	if c.ReloadPoll.D() < time.Second {
+		return errors.New("reload_poll must be at least 1s")
+	}
+	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
+		return errors.New("public_base must start with https:// (or http://)")
+	}
+	if c.XUI.Enabled {
+		if c.XUI.PanelURL == "" || c.XUI.CredentialsFile == "" || c.XUI.SubBase == "" {
+			return errors.New("[xui] needs panel_url, credentials_file and sub_base")
+		}
+	}
+	return nil
+}

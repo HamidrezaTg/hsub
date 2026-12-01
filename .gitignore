@@ -1,0 +1,10 @@
+# secrets and real configs never go in git
+secret
+*.key
+*.pem
+*.toml
+!*.example.toml
+users.json
+*.cred
+/bin/
+dist/
