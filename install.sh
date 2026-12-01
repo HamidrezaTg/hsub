@@ -27,9 +27,8 @@ UNIT="hsub.service"
 
 # Release signature (ssh-keygen -Y, namespace hsub-release). The release workflow signs SHA256SUMS into
 # SHA256SUMS.sig with the repository secret HSUB_RELEASE_SIGNING_KEY. RELEASE_PUBKEY is the public half.
-# TODO(maintainer): generate the key pair, store the private half as the secret, paste the public line here.
-# While it is empty the installer can only check SHA256SUMS of the same release (a broken download, not a forgery).
-RELEASE_PUBKEY=""
+# Same key as the hstun releases (SHA256:869dIep...); the namespace keeps the two kinds of signature apart.
+RELEASE_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFMCLJPbORC3rq+gKH4OqVwbSq4wZ0sD1f2IcIO8CEFX"
 
 if [ -t 1 ]; then R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; N=$'\e[0m'; else R=; G=; Y=; N=; fi
 info() { printf '%s\n' "${G}[hsub]${N} $*"; }
