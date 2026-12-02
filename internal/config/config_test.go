@@ -44,6 +44,26 @@ enabled = true`,
 	}
 }
 
+func TestReportKeys(t *testing.T) {
+	c, err := Load(write(t, `base_path = "abcdef123"`))
+	if err != nil || !c.Reports || c.ReportDays != 30 || c.ReportMaxMB != 200 || c.DataDir != "/var/lib/hsub" {
+		t.Fatalf("defaults: %v %+v", err, c)
+	}
+	c, err = Load(write(t, "base_path = \"abcdef123\"\ndata_dir = \"/srv/h\"\nreports = false\nreport_days = 7\nreport_max_mb = 5"))
+	if err != nil || c.Reports || c.ReportDays != 7 || c.ReportMaxMB != 5 || c.DataDir != "/srv/h" {
+		t.Fatalf("set: %v %+v", err, c)
+	}
+	for _, s := range []string{"report_days = 0", "report_days = 4000", "report_max_mb = 0", `data_dir = "rel/dir"`} {
+		if _, err := Load(write(t, "base_path = \"abcdef123\"\n"+s)); err == nil {
+			t.Errorf("accepted: %s", s)
+		}
+	}
+	// a relative data_dir does not matter while reports are off
+	if _, err := Load(write(t, "base_path = \"abcdef123\"\nreports = false\ndata_dir = \"rel\"")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestExampleConfigLoads(t *testing.T) {
 	c, err := Load("../../deploy/hsub.example.toml")
 	if err != nil {

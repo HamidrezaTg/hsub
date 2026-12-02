@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -65,6 +66,10 @@ type Config struct {
 	PublicBase    string   `toml:"public_base"`
 	UsersFile     string   `toml:"users_file"`
 	TrustProxy    bool     `toml:"trust_proxy"`
+	DataDir       string   `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
+	Reports       bool     `toml:"reports"`       // accept diagnostics reports from PTunnel
+	ReportDays    int      `toml:"report_days"`   // keep report files this many days
+	ReportMaxMB   int      `toml:"report_max_mb"` // total size cap of the report files; the oldest days go first
 	UserAgent     string   `toml:"user_agent"`
 	ReloadPoll    Duration `toml:"reload_poll"`
 	DefaultTitle  string   `toml:"default_title"`
@@ -83,6 +88,10 @@ func Defaults() Config {
 	return Config{
 		Listen:        "127.0.0.1:18480",
 		UsersFile:     "/etc/hsub/users.json",
+		DataDir:       "/var/lib/hsub",
+		Reports:       true,
+		ReportDays:    30,
+		ReportMaxMB:   200,
 		UserAgent:     "v2rayNG/1.9.39",
 		ReloadPoll:    Duration(5 * time.Second),
 		DefaultTitle:  "hsub",
@@ -137,6 +146,15 @@ func (c *Config) Validate() error {
 	}
 	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
 		return errors.New("public_base must start with https:// (or http://)")
+	}
+	if c.ReportDays < 1 || c.ReportDays > 3650 {
+		return errors.New("report_days must be between 1 and 3650")
+	}
+	if c.ReportMaxMB < 1 || c.ReportMaxMB > 100000 {
+		return errors.New("report_max_mb must be between 1 and 100000")
+	}
+	if c.Reports && !filepath.IsAbs(c.DataDir) {
+		return errors.New("data_dir must be an absolute path when reports are enabled")
 	}
 	if c.XUI.Enabled {
 		if c.XUI.PanelURL == "" || c.XUI.CredentialsFile == "" || c.XUI.SubBase == "" {

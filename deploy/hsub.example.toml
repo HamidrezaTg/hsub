@@ -12,6 +12,12 @@ users_file = "/etc/hsub/users.json"
 # Trust X-Forwarded-For (its last entry) when the peer is loopback, so the rate limit sees the real client.
 trust_proxy = false
 
+# Diagnostics reports from PTunnel (see docs/reports.md). The unit grants write access to /var/lib/hsub (StateDirectory).
+data_dir = "/var/lib/hsub"
+reports = true             # false: no PTunnel-Report header, POST .../report gets the decoy
+report_days = 30           # delete report files older than this
+report_max_mb = 200        # total cap of the report files; the oldest days are deleted first
+
 # User-Agent for upstream (3x-ui) requests.
 user_agent = "v2rayNG/1.9.39"
 
