@@ -83,6 +83,25 @@ shape). The upstream panel is still asked, but only for `Subscription-Userinfo`,
 `Support-Url` and `Profile-Web-Page-Url`; the static `prepend`/`append` lines are left out too. Every other client keeps getting the
 merged subscription. The answer carries `Vary: User-Agent`; put a cache in front only if it honours that.
 
+### Diagnostics reports from PTunnel
+
+PTunnel can send a daily diagnostics report (per-path connects and failures, errors, speeds, the CDN edge in use, crashes, scrubbed
+logs, and the AS of the user's network) to the server its subscription came from. hsub tells the app by adding the header
+`PTunnel-Report: 1` to PTunnel's subscription responses and takes the report on `POST /<base_path>/<token>/report` (the token
+identifies the user; anything wrong gets the decoy 404; 64 KiB, gzip allowed; one report per user per 10 minutes).
+`GET .../asn` answers `{"asn":...,"org":...,"cc":...}` for the requester from the public-domain iptoasn.com table without storing
+the address (`hsub-ctl asn-update`, weekly timer; set `trust_proxy = "cloudflared"` behind cloudflared).
+
+Reports are JSON lines under `data_dir` (default `/var/lib/hsub/reports/`, 30 days, 200 MB cap, client addresses only as a salted
+hash). Read them with:
+
+```bash
+hsub-ctl report [--user NAME] [--since 24h|7d] [--json]    # summaries and flagged problems
+hsub-ctl report show NAME [--last N]                       # raw reports, logs included
+```
+
+Schema, limits and what is never collected: [docs/reports.md](docs/reports.md). Turn it off with `reports = false`.
+
 ### Sync from 3x-ui (optional)
 
 With `[xui]` enabled in `hsub.toml` (panel URL including its web base path, a 0600 credentials file with the user name on
@@ -102,7 +121,8 @@ line 1 and the password on line 2, and `sub_base`), `hsub-ctl sync` logs in to t
 ## Config
 
 See [deploy/hsub.example.toml](deploy/hsub.example.toml): listen address (loopback by default), `base_path`, `public_base`,
-users file, cache, rate limit, decoy, static lines to prepend or append, `[xui]`. Unknown keys are an error.
+users file, `trust_proxy` (`true` or `"cloudflared"`), report storage (`data_dir`, `reports`, `report_days`, `report_max_mb`, `asn_db`), cache,
+rate limit, decoy, static lines to prepend or append, `[xui]`. Unknown keys are an error.
 
 ## Security notes
 
@@ -114,6 +134,8 @@ users file, cache, rate limit, decoy, static lines to prepend or append, `[xui]`
   out of backups that others can read.
 - Tokens are 192 random bits and compared in constant time. They are never logged (logs name the user). Upstream URLs are logged by
   host only because their path is the panel's subscription id.
+- Diagnostics reports are opt-out (`reports = false`), never contain client addresses or destinations, and expire (see
+  [docs/reports.md](docs/reports.md)).
 - Every network read has a deadline and a size cap; unknown paths cost a small delay and no upstream request.
 - Do not give the panel credentials file more rights than 0600; use a panel account that cannot do more than you need (3x-ui has no
   read-only role, so keep sync off if you do not need it).
