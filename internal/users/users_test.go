@@ -74,3 +74,28 @@ func TestValidateRejects(t *testing.T) {
 		t.Error("unknown field accepted")
 	}
 }
+
+func TestSumUsage(t *testing.T) {
+	now := time.Unix(2000000000, 0)
+	recs := []UsageRec{
+		{Exit: "a", Up: 1, Down: 2, Quota: 100, Expire: 300, Updated: now.Unix()},
+		{Exit: "b", Up: 10, Down: 20, Quota: 0, Expire: 200, Updated: now.Unix() - 60},
+		{Exit: "old", Up: 999, Down: 999, Quota: 999, Updated: now.Unix() - 7200},
+	}
+	up, down, total, exp, ok := SumUsage(recs, now, time.Hour)
+	if !ok || up != 11 || down != 22 || total != 100 || exp != 200 {
+		t.Fatal(up, down, total, exp, ok)
+	}
+	if _, _, _, _, ok := SumUsage(recs[2:], now, time.Hour); ok {
+		t.Fatal("stale only must not count")
+	}
+	if up, _, _, _, _ := SumUsage(recs, now, 0); up != 1010 {
+		t.Fatal("maxAge 0 means no limit", up)
+	}
+	var u User
+	u.SetUsage(recs[1])
+	u.SetUsage(UsageRec{Exit: "b", Up: 5})
+	if len(u.Usage) != 1 || u.Usage[0].Up != 5 {
+		t.Fatal(u.Usage)
+	}
+}
