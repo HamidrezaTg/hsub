@@ -47,6 +47,7 @@ func cmdReport(args []string, out io.Writer) error {
 	user := fs.String("user", "", "only this user")
 	since := fs.String("since", "7d", "window, e.g. 24h or 7d")
 	asJSON := fs.Bool("json", false, "machine-readable output")
+	notifyFlags := fs.Bool("notify", false, "send the problems not sent today to Telegram (hsub notify set first) instead of printing the report")
 	if _, err := parseArgs(fs, args, false); err != nil {
 		return err
 	}
@@ -69,6 +70,15 @@ func cmdReport(args []string, out io.Writer) error {
 		return err
 	}
 	sums := reports.Summarize(rs)
+	if *notifyFlags {
+		pr := map[string][]string{}
+		for _, u := range sums {
+			if p := reports.Problems(u); len(p) > 0 {
+				pr[u.User] = p
+			}
+		}
+		return sendFlags(cfg, pr, now, out)
+	}
 	if *asJSON {
 		if sums == nil {
 			sums = []reports.UserSum{}

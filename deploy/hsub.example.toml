@@ -29,6 +29,13 @@ default_title = "hsub"
 default_interval = 12      # hours, when neither the upstream nor the user sets one
 reload_poll = "5s"         # users file change check (SIGHUP also reloads)
 
+# Usage the exits report (hsub user set-usage) older than this is ignored and the panel's
+# Subscription-Userinfo is served instead. 0 = never ignore.
+usage_max_age = "72h"
+
+# Optional Telegram alerts for report flags (hsub notify set, hsub report --notify). Missing file = off.
+notify_file = "/etc/hsub/notify.conf"
+
 [cache]
 ttl = "5m"                 # per upstream URL
 stale_max = "24h"          # serve the cached copy this long when the upstream fails

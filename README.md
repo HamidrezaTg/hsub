@@ -75,6 +75,44 @@ hsub-ctl user set-hstun alice --file alice-helsinki.json
 `--add-file` skips a line whose code the user already has (the stored name stays; use `--file` to rename or to drop old paths).
 Input larger than 1 MiB or with more than 64 lines is refused, and a bad line changes nothing.
 
+### Real usage in the subscription (data quota from hstun)
+
+An hstun exit counts the bytes of each user and can give a user a data quota (`hstun-ctl user add NAME --quota 50GB --reset monthly`,
+see hstun's docs/operations.md). `hstun-ctl user usage NAME --json` prints what a subscription needs. hsub never connects to an exit
+by itself: you push that JSON into hsub, and hsub serves it as `Subscription-Userinfo: upload=..; download=..; total=..; expire=..`
+(apps such as v2rayNG, Hiddify and PTunnel show a usage bar from it).
+
+```bash
+# once (on the hsub host), or from cron/systemd; --exit names the record so each exit replaces only its own
+ssh helsinki 'hstun-ctl --name helsinki user usage alice --json' | hsub-ctl user set-usage alice --file -
+ssh jery     'hstun-ctl user usage alice --json'                 | hsub-ctl user set-usage alice --file - --exit jery
+hsub-ctl user set-usage alice --clear                            # forget the stored usage
+```
+
+Stored per exit (`hsub user show NAME` lists them); with several exits the header sums upload and download, `total` is the sum of the
+quotas that exist (an exit without a quota adds nothing) and `expire` is the earliest expiry. Records older than `usage_max_age`
+(default 72h) are ignored; with no fresh record hsub falls back to the panel's header, then to `--total/--expire` of the user. A
+systemd timer example for a push every 15 minutes:
+
+```ini
+# /etc/systemd/system/hsub-usage-alice.service (the ssh key belongs to the user that runs it; hsub-ctl needs root or the hsub user)
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "ssh -o BatchMode=yes helsinki 'hstun-ctl --name helsinki user usage alice --json' | /usr/local/bin/hsub-ctl user set-usage alice --file -"
+# /etc/systemd/system/hsub-usage-alice.timer: [Timer] OnCalendar=*:0/15  [Install] WantedBy=timers.target
+```
+
+The JSON holds no key: `up`, `down` (bytes of the current quota period), `quota` (bytes, 0 = none), `expires` (Unix seconds, 0 = never),
+`exit`, `updated`. Input larger than 1 MiB or without `up` and `down` is refused.
+
+### Telegram alerts for report flags (optional)
+
+`hsub-ctl notify set --telegram-token-file - --chat-id N < token.txt` (the token is read from a file or stdin, never from the command
+line; stored in `/etc/hsub/notify.conf`, mode 0600, same format as hstun-ctl's), `notify test`, `notify status`, `notify off`. Then
+`hsub-ctl report --since 24h --notify` sends the flagged problems of the diagnostics reports (a path failing on a network, crashes,
+battery restrictions) once per problem per day (state: `data_dir/notify.state`; numbers are ignored when comparing, so "fails 80%" and
+"fails 85%" are one problem). Run it daily from cron or a timer. Details: [docs/notify.md](docs/notify.md).
+
 ### PTunnel gets only hstun lines
 
 PTunnel refuses a subscription that carries other links (vless, vmess, ...). When the request's `User-Agent` starts with `PTunnel/`,

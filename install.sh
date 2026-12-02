@@ -6,10 +6,12 @@
 #   install [--public-base URL] [--listen ADDR] [--trust-proxy[=cloudflared]] [--version X.Y.Z] [--force-config]
 #   update [--version X.Y.Z]      download, verify, replace the binary, roll back when it does not come up
 #   status | logs [-f] | restart | reload | uninstall [--purge] [--yes] | version
-#   user ... | sync | check | report ... | asn-update
+#   user ... | sync | check | report ... | notify ... | asn-update
 #                                 passed to the hsub binary (run as the hsub user), e.g.
 #                                 hsub-ctl user add alice --upstream https://panel.example.org:2096/sub/ID
 #                                 hsub-ctl report --since 24h   (PTunnel diagnostics reports; docs/reports.md)
+#                                 hsub-ctl user set-usage NAME --file -   (usage from hstun-ctl user usage; README)
+#                                 hsub-ctl notify set|test|off|status, report --notify   (Telegram; docs/notify.md)
 set -Eeuo pipefail
 pwd >/dev/null 2>&1 || cd / 2>/dev/null || true
 
@@ -151,6 +153,7 @@ listen = "$2"
 base_path = "$base_path"
 public_base = "$3"
 users_file = "$ETC/users.json"
+notify_file = "$ETC/notify.conf"
 trust_proxy = $4
 data_dir = "$DATA_DIR"
 reports = true
@@ -450,7 +453,7 @@ main() {
     restart) need_root; sysd restart "$UNIT"; info "restarted" ;;
     reload) need_root; sysd kill -s HUP "$UNIT"; info "sent SIGHUP (users are re-read; the server also polls every few seconds)" ;;
     uninstall) cmd_uninstall "$@" ;;
-    user | sync | check | report | asn-update) run_hsub "$cmd" "$@" ;;
+    user | sync | check | report | notify | asn-update) run_hsub "$cmd" "$@" ;;
     version) printf 'hsub-ctl %s\n' "$INSTALLER_VERSION" ;;
     help | -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command $cmd (try: hsub-ctl help)" ;;

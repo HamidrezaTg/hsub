@@ -50,6 +50,10 @@ printf '{"v":1,"app":"0.10.0","user":"alice","received":%s,"paths":[]}\n' "$(dat
 ctl report --user alice --json | grep -q '"app": "0.10.0"' || fail "report --json"
 ctl report show alice | grep -q '"user": "alice"' || fail "report show"
 if ctl report show nobody >/dev/null 2>&1; then fail "report show for an unknown user"; fi
+echo "2c. notify and set-usage passthrough"
+ctl notify status | grep -q 'off' || fail "notify status"
+printf '{"up":5,"down":6,"quota":100,"exit":"e1"}' | ctl user set-usage alice --file - | grep -q 'usage of exit e1 stored' || fail "set-usage passthrough"
+ctl user show alice | grep -q 'usage:     e1' || fail "set-usage was not stored"
 
 echo "3. reinstall keeps config and users"
 ctl install >/dev/null 2>&1
