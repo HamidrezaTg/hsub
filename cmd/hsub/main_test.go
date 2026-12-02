@@ -232,3 +232,58 @@ func TestUsageErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func lineOf(server, name string) string {
+	b := base64.StdEncoding.EncodeToString([]byte("server=" + server + "\ncarrier=ws\nsecret=" + pairSecret + "\nuser=0123456789abcdef\n"))
+	return "hstun://" + b + "#" + strings.ReplaceAll(name, " ", "%20")
+}
+
+func TestSetHStunFromFileAndStdin(t *testing.T) {
+	e := newTenv(t, "")
+	e.hsub("user", "add", "alice", "--upstream", "https://panel.example.org:2096/sub/x", "--hstun-pair", pairCode(), "--hstun-name", "Old")
+	dir := t.TempDir()
+	l1, l2, l3 := lineOf("a.example.org:443", "Helsinki - ws direct"), lineOf("cf.example.org:443", "Helsinki - chunk CF"), lineOf("j.example.org:443", "Jery - ws direct")
+	f1 := filepath.Join(dir, "lines.txt")
+	_ = os.WriteFile(f1, []byte("# private\n"+l1+"\n"+l2+"\n"), 0o600)
+	out := e.hsub("user", "set-hstun", "alice", "--file", f1)
+	if !strings.Contains(out, "updated") || strings.Contains(out, pairSecret) {
+		t.Fatal(out)
+	}
+	show := e.hsub("user", "show", "alice")
+	if strings.Contains(show, "Old") || !strings.Contains(show, "Helsinki - ws direct") || !strings.Contains(show, "Helsinki - chunk CF") {
+		t.Fatalf("--file did not replace:\n%s", show)
+	}
+	// --add-file from stdin in the --json form, with one duplicate that is not added twice
+	js := `{"private":true,"user":"alice","lines":[{"name":"Jery - ws direct","line":"` + l3 + `"},{"name":"x","line":"` + l1 + `"}]}`
+	stdin = strings.NewReader(js)
+	defer func() { stdin = os.Stdin }()
+	e.hsub("user", "set-hstun", "alice", "--add-file", "-")
+	list := e.hsub("user", "show", "alice")
+	if strings.Count(list, "hstun:") != 3 || strings.Contains(list, "renamed") || !strings.Contains(list, "Jery - ws direct") || !strings.Contains(list, "Helsinki - chunk CF") {
+		t.Fatalf("--add-file:\n%s", list)
+	}
+	// replacing from stdin again leaves exactly those lines
+	stdin = strings.NewReader(l3 + "\n")
+	e.hsub("user", "set-hstun", "alice", "--file", "-")
+	if got := e.hsub("user", "show", "alice"); strings.Count(got, "hstun:") != 1 {
+		t.Fatalf("replace:\n%s", got)
+	}
+	// errors leave the user as it is
+	for _, args := range [][]string{
+		{"user", "set-hstun", "alice", "--file", filepath.Join(dir, "missing")},
+		{"user", "set-hstun", "alice", "--file", f1, "--add-file", f1},
+		{"user", "set-hstun", "nobody", "--file", f1},
+	} {
+		if _, err := e.try(args...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	bad := filepath.Join(dir, "bad.txt")
+	_ = os.WriteFile(bad, []byte("vless://u@h:1#x\n"), 0o600)
+	if _, err := e.try("user", "set-hstun", "alice", "--file", bad); err == nil {
+		t.Fatal("accepted a non-hstun line")
+	}
+	if got := e.hsub("user", "show", "alice"); strings.Count(got, "hstun:") != 1 {
+		t.Fatalf("a failed import changed the user:\n%s", got)
+	}
+}

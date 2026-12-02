@@ -9,7 +9,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -121,4 +123,74 @@ func KeyID(body string) string {
 	}
 	h := sha256.Sum256([]byte(body))
 	return "h:" + hex.EncodeToString(h[:4])
+}
+
+// Named is a share line with its display name.
+type Named struct{ Name, Line string }
+
+const (
+	maxImportBytes = 1 << 20
+	maxImportLines = 64
+)
+
+// ParseImport reads the output of `hstun-ctl user lines`: either one share line per line (blank lines and
+// lines starting with # are skipped) or its --json form {"lines":[{"name":"...","line":"hstun://..."}]}.
+// Each line is checked and put in canonical form; a JSON name wins over the one in the fragment, and
+// defName names a line that has none. A line whose code was already seen is dropped (the same path under another name).
+func ParseImport(data []byte, defName string) ([]Named, error) {
+	if len(data) > maxImportBytes {
+		return nil, errors.New("import: input is larger than 1 MiB")
+	}
+	var raw []Named
+	trim := strings.TrimSpace(string(data))
+	if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
+		var doc struct {
+			Lines []struct {
+				Name string `json:"name"`
+				Line string `json:"line"`
+			} `json:"lines"`
+		}
+		dec := json.NewDecoder(strings.NewReader(trim))
+		if strings.HasPrefix(trim, "[") {
+			if err := dec.Decode(&doc.Lines); err != nil {
+				return nil, fmt.Errorf("import: bad JSON: %w", err)
+			}
+		} else if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("import: bad JSON: %w", err)
+		}
+		for _, l := range doc.Lines {
+			raw = append(raw, Named{Name: l.Name, Line: l.Line})
+		}
+	} else {
+		for _, l := range strings.Split(trim, "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+				raw = append(raw, Named{Line: l})
+			}
+		}
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("import: no hstun:// lines found")
+	}
+	if len(raw) > maxImportLines {
+		return nil, fmt.Errorf("import: more than %d lines", maxImportLines)
+	}
+	var out []Named
+	seen := map[string]bool{}
+	for i, r := range raw {
+		norm, err := Normalize(r.Line, r.Name)
+		if err != nil {
+			return nil, fmt.Errorf("import: line %d: %w", i+1, err)
+		}
+		p, _ := Parse(norm)
+		if p.Name == "" {
+			p.Name = defName
+			norm = Format(p.Body, p.Name)
+		}
+		if seen[p.Body] { // the same code under another name is the same path
+			continue
+		}
+		seen[p.Body] = true
+		out = append(out, Named{Name: p.Name, Line: norm})
+	}
+	return out, nil
 }

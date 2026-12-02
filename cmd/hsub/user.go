@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -15,6 +16,9 @@ import (
 	"hsub/internal/upstream"
 	"hsub/internal/users"
 )
+
+// stdin is where `--file -` reads from (a test hook).
+var stdin io.Reader = os.Stdin
 
 type listFlag []string
 
@@ -114,6 +118,8 @@ func cmdUser(args []string, out io.Writer) error {
 		showURL   = fs.Bool("url", false, "print only the subscription URL")
 		add       = fs.Bool("add", false, "add to the existing hstun lines instead of replacing them")
 		clear     = fs.Bool("clear", false, "remove all hstun lines")
+		file      = fs.String("file", "", "set-hstun: replace the hstun lines with the output of `hstun-ctl user lines` (a file, or - for stdin; lines or --json)")
+		addFile   = fs.String("add-file", "", "set-hstun: add the lines of that output (a file, or -) to the existing ones")
 	)
 	fs.Var(&ups, "upstream", "3x-ui subscription URL (repeatable)")
 	fs.Var(&jups, "json-upstream", "3x-ui JSON subscription URL (repeatable)")
@@ -239,14 +245,29 @@ func cmdUser(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if len(lines) == 0 && !*clear {
-			return errors.New("give --hstun or --hstun-pair (or --clear to remove all)")
+		if *file != "" && *addFile != "" {
+			return errors.New("use --file or --add-file, not both")
+		}
+		var imported []users.HLine
+		if src := *file + *addFile; src != "" {
+			if imported, err = readImport(src, name); err != nil {
+				return err
+			}
+		}
+		fileReplaces := *file != ""
+		if len(lines)+len(imported) == 0 && !*clear {
+			return errors.New("give --hstun, --hstun-pair, --file or --add-file (or --clear to remove all)")
 		}
 		if err := mutate(path, name, func(x *users.User) error {
-			if *add {
+			if *add || *addFile != "" {
 				x.HStun = append(x.HStun, lines...)
 			} else {
 				x.HStun = lines
+			}
+			if fileReplaces && !*add {
+				x.HStun = append(x.HStun, imported...) // lines (flags) first, then the file's: both replace
+			} else {
+				x.HStun = appendNew(x.HStun, imported)
 			}
 			return nil
 		}); err != nil {
@@ -256,6 +277,49 @@ func cmdUser(args []string, out io.Writer) error {
 		return nil
 	}
 	return fmt.Errorf("unknown user command %q", sub)
+}
+
+// readImport reads `hstun-ctl user lines` output from a file or stdin (-) and returns the lines.
+func readImport(src, defName string) ([]users.HLine, error) {
+	var r io.Reader = stdin
+	if src != "-" {
+		f, err := os.Open(src)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	named, err := hline.ParseImport(b, defName)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]users.HLine, len(named))
+	for i, n := range named {
+		out[i] = users.HLine{Name: n.Name, Line: n.Line}
+	}
+	return out, nil
+}
+
+// appendNew adds the lines whose code is not stored yet (the same code under another name is the same path;
+// the stored name stays, use --file to rename).
+func appendNew(have, add []users.HLine) []users.HLine {
+	body := func(l string) string { p, _ := hline.Parse(l); return p.Body }
+	seen := map[string]bool{}
+	for _, h := range have {
+		seen[body(h.Line)] = true
+	}
+	for _, h := range add {
+		if b := body(h.Line); !seen[b] {
+			seen[b] = true
+			have = append(have, h)
+		}
+	}
+	return have
 }
 
 func mutate(path, name string, fn func(*users.User) error) error {
