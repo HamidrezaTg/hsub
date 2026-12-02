@@ -18,7 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"hsub/internal/asn"
 	"hsub/internal/config"
+	"hsub/internal/reports"
 	"hsub/internal/subs"
 	"hsub/internal/upstream"
 	"hsub/internal/users"
@@ -42,6 +44,19 @@ type Server struct {
 	users atomic.Pointer[users.File]
 	mu    sync.Mutex // guards stamp
 	stamp users.Stamp
+
+	store *reports.Store
+
+	rmu     sync.Mutex
+	lastRep map[string]time.Time // user -> last accepted report
+
+	amu      sync.Mutex // guards the ASN table and its per-user daily counters
+	asnDB    *asn.DB
+	asnStamp users.Stamp
+	asnCheck time.Time
+	asnSeen  bool
+	asnDay   string
+	asnCount map[string]int
 }
 
 // Options are test hooks.
@@ -63,6 +78,11 @@ func New(cfg *config.Config, log *slog.Logger, o Options) (*Server, error) {
 	if s.sleep == nil {
 		s.sleep = time.Sleep
 	}
+	s.lastRep = map[string]time.Time{}
+	s.asnCount = map[string]int{}
+	if cfg.Reports {
+		s.store = reports.NewStore(cfg.DataDir, cfg.ReportDays, cfg.ReportMaxMB, s.now)
+	}
 	s.lim = newLimiter(cfg.Rate.PerMinute, cfg.Rate.Burst, s.now)
 	s.fetch = o.Fetch
 	if s.fetch == nil {
@@ -83,6 +103,11 @@ func New(cfg *config.Config, log *slog.Logger, o Options) (*Server, error) {
 	}
 	if err := s.Reload(); err != nil {
 		return nil, err
+	}
+	if s.store != nil {
+		if err := s.store.Prune(); err != nil {
+			log.Warn("report retention failed", "err", err)
+		}
 	}
 	return s, nil
 }
@@ -190,12 +215,26 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	path, route := r.URL.Path, ""
+	for _, rt := range []string{"report", "asn"} {
+		if p, ok := strings.CutSuffix(path, "/"+rt); ok {
+			path, route = p, rt
+			break
+		}
+	}
+	want := http.MethodPost
+	switch route {
+	case "":
+		want = ""
+	case "asn":
+		want = http.MethodGet
+	}
+	if want == "" && r.Method != http.MethodGet && r.Method != http.MethodHead || want != "" && r.Method != want {
 		s.decoyPage(w)
 		return
 	}
-	token, ok := s.matchPath(r.URL.Path)
-	if !ok {
+	token, ok := s.matchPath(path)
+	if !ok || route == "report" && !s.cfg.Reports {
 		s.decoyPage(w)
 		return
 	}
@@ -204,7 +243,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.decoyPage(w)
 		return
 	}
-	s.respond(w, r, u, ip)
+	switch route {
+	case "report":
+		s.handleReport(w, r, u, ip)
+	case "asn":
+		s.handleASN(w, u, ip)
+	default:
+		s.respond(w, r, u, ip)
+	}
 }
 
 func (s *Server) matchPath(p string) (string, bool) {
@@ -346,6 +392,9 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 		}
 	}
 	s.headers(w, u, ok)
+	if onlyHStun && s.cfg.Reports {
+		w.Header().Set("PTunnel-Report", "1") // this server takes diagnostics reports at <url>/report
+	}
 	w.Header().Add("Vary", "User-Agent")
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))

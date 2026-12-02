@@ -78,6 +78,7 @@ type env struct {
 	panel *panel
 	user  users.User
 	slept []time.Duration
+	skew  atomic.Int64 // added to the server clock (nanoseconds)
 }
 
 func newEnv(t *testing.T, mut func(*config.Config, *users.User)) *env {
@@ -85,6 +86,7 @@ func newEnv(t *testing.T, mut func(*config.Config, *users.User)) *env {
 	e := &env{panel: newPanel(t)}
 	cfg := config.Defaults()
 	cfg.BasePath = base
+	cfg.DataDir = filepath.Join(t.TempDir(), "data")
 	cfg.UsersFile = filepath.Join(t.TempDir(), "users.json")
 	cfg.Rate = config.Rate{}
 	cfg.ReloadPoll = config.Duration(20 * time.Millisecond)
@@ -100,7 +102,7 @@ func newEnv(t *testing.T, mut func(*config.Config, *users.User)) *env {
 	if err := users.Write(cfg.UsersFile, &users.File{Users: []users.User{e.user}}); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(&cfg, quiet(), Options{Sleep: func(d time.Duration) { e.slept = append(e.slept, d) }})
+	s, err := New(&cfg, quiet(), Options{Now: func() time.Time { return time.Now().Add(time.Duration(e.skew.Load())) }, Sleep: func(d time.Duration) { e.slept = append(e.slept, d) }})
 	if err != nil {
 		t.Fatal(err)
 	}
