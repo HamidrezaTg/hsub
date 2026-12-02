@@ -3,11 +3,13 @@
 #
 #   bash <(curl -Ls https://raw.githubusercontent.com/HamidrezaTg/hsub/main/install.sh) install
 #
-#   install [--public-base URL] [--listen ADDR] [--trust-proxy] [--version X.Y.Z] [--force-config]
+#   install [--public-base URL] [--listen ADDR] [--trust-proxy[=cloudflared]] [--version X.Y.Z] [--force-config]
 #   update [--version X.Y.Z]      download, verify, replace the binary, roll back when it does not come up
 #   status | logs [-f] | restart | reload | uninstall [--purge] [--yes] | version
-#   user ... | sync | check       passed to the hsub binary (run as the hsub user), e.g.
+#   user ... | sync | check | report ... | asn-update
+#                                 passed to the hsub binary (run as the hsub user), e.g.
 #                                 hsub-ctl user add alice --upstream https://panel.example.org:2096/sub/ID
+#                                 hsub-ctl report --since 24h   (PTunnel diagnostics reports; docs/reports.md)
 set -Eeuo pipefail
 pwd >/dev/null 2>&1 || cd / 2>/dev/null || true
 
@@ -24,6 +26,9 @@ SHARE_DIR="${HSUB_SHARE_DIR:-/usr/share/hsub}"
 SYSTEMD_DIR="${HSUB_SYSTEMD_DIR:-/etc/systemd/system}"
 SVC_USER="${HSUB_USER:-hsub}"
 UNIT="hsub.service"
+ASN_UNIT="hsub-asn.service"
+ASN_TIMER="hsub-asn.timer"
+DATA_DIR="${HSUB_DATA_DIR:-/var/lib/hsub}" # the unit's StateDirectory=hsub creates /var/lib/hsub
 
 # Release signature (ssh-keygen -Y, namespace hsub-release). The release workflow signs SHA256SUMS into
 # SHA256SUMS.sig with the repository secret HSUB_RELEASE_SIGNING_KEY. RELEASE_PUBKEY is the public half.
@@ -147,6 +152,10 @@ base_path = "$base_path"
 public_base = "$3"
 users_file = "$ETC/users.json"
 trust_proxy = $4
+data_dir = "$DATA_DIR"
+reports = true
+report_days = 30
+report_max_mb = 200
 user_agent = "v2rayNG/1.9.39"
 default_title = "hsub"
 default_interval = 12
@@ -215,9 +224,59 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 UMask=0077
+StateDirectory=hsub
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
+EOT
+}
+
+# weekly refresh of the IP-to-ASN table (iptoasn.com, public domain) used by GET .../asn
+render_asn_units() {
+  cat >"$SYSTEMD_DIR/$ASN_UNIT" <<EOT
+[Unit]
+Description=hsub: refresh the IP-to-ASN table
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$SVC_USER
+Group=$SVC_USER
+ExecStart=$BIN_DIR/hsub asn-update -config $ETC/hsub.toml
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+StateDirectory=hsub
+StateDirectoryMode=0700
+EOT
+  cat >"$SYSTEMD_DIR/$ASN_TIMER" <<EOT
+[Unit]
+Description=hsub: weekly IP-to-ASN table refresh
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
 EOT
 }
 
@@ -241,6 +300,7 @@ cmd_install() {
       --public-base) public=${2:?--public-base needs a URL}; shift 2 ;;
       --listen) listen=${2:?--listen needs host:port}; shift 2 ;;
       --trust-proxy) trust=true; shift ;;
+      --trust-proxy=cloudflared) trust='"cloudflared"'; shift ;;
       --version) WANT_VERSION=${2:?--version needs a number}; shift 2 ;;
       --force-config) force=1; shift ;;
       *) die "install: unknown flag $1" ;;
@@ -268,8 +328,11 @@ cmd_install() {
   fi
   "$BIN_DIR/hsub" check -config "$ETC/hsub.toml" >/dev/null || die "the config does not pass: hsub check -config $ETC/hsub.toml"
   render_unit
+  render_asn_units
   sysd daemon-reload
   sysd enable --now "$UNIT"
+  sysd enable --now "$ASN_TIMER"
+  sysd start --no-block "$ASN_UNIT" || true # first download of the table; the weekly timer keeps it fresh
   if have_systemd; then health_ok || warn "the service did not answer on $(toml_get listen); see: hsub-ctl logs"; fi
   info "installed. Next:"
   cat <<EOT
@@ -295,6 +358,14 @@ cmd_update() {
   fetch_release
   local old; old=$("$BIN_DIR/hsub" version 2>/dev/null || echo unknown)
   install_files
+  # units from before diagnostics reports lack the state directory and the ASN timer
+  if ! grep -q '^StateDirectory=' "$SYSTEMD_DIR/$UNIT" 2>/dev/null; then
+    render_unit
+    render_asn_units
+    sysd daemon-reload
+    sysd enable --now "$ASN_TIMER"
+    info "unit updated: StateDirectory for reports, weekly IP-to-ASN refresh"
+  fi
   "$BIN_DIR/hsub" check -config "$ETC/hsub.toml" >/dev/null || { rollback; die "the new binary rejects the config; the previous one is back"; }
   sysd restart "$UNIT"
   if have_systemd && ! health_ok; then rollback; sysd restart "$UNIT"; die "the new version did not come up; rolled back to $old"; fi
@@ -336,20 +407,21 @@ cmd_uninstall() {
   if [ "$yes" != 1 ]; then
     [ -t 0 ] || die "not a terminal: pass --yes"
     local ans what="the hsub service and binary"
-    [ "$purge" = 0 ] || what="$what and ALL data in $ETC (users, tokens)"
+    [ "$purge" = 0 ] || what="$what and ALL data in $ETC and $DATA_DIR (users, tokens, reports)"
     read -r -p "Remove $what? [y/N] " ans
     case "$ans" in y | Y | yes) ;; *) info "nothing changed"; return 0 ;; esac
   fi
   sysd disable --now "$UNIT" >/dev/null 2>&1 || true
-  rm -f "${SYSTEMD_DIR:?}/$UNIT" "$BIN_DIR/hsub" "$BIN_DIR/hsub.prev" "$BIN_DIR/hsub-ctl"
+  sysd disable --now "$ASN_TIMER" >/dev/null 2>&1 || true
+  rm -f "${SYSTEMD_DIR:?}/$UNIT" "${SYSTEMD_DIR:?}/$ASN_UNIT" "${SYSTEMD_DIR:?}/$ASN_TIMER" "$BIN_DIR/hsub" "$BIN_DIR/hsub.prev" "$BIN_DIR/hsub-ctl"
   rm -rf "${SHARE_DIR:?}"
   sysd daemon-reload
   if [ "$purge" = 1 ]; then
-    rm -rf "${ETC:?}"
+    rm -rf "${ETC:?}" "${DATA_DIR:?}"
     [ "$TEST" = 1 ] || ! id "$SVC_USER" >/dev/null 2>&1 || userdel "$SVC_USER" 2>/dev/null || true
-    info "removed everything, including $ETC and the $SVC_USER user"
+    info "removed everything, including $ETC, $DATA_DIR and the $SVC_USER user"
   else
-    info "removed the service and the binary; $ETC (config, users) is kept (--purge removes it)"
+    info "removed the service and the binary; $ETC (config, users) and $DATA_DIR (reports) are kept (--purge removes them)"
   fi
 }
 
@@ -378,9 +450,9 @@ main() {
     restart) need_root; sysd restart "$UNIT"; info "restarted" ;;
     reload) need_root; sysd kill -s HUP "$UNIT"; info "sent SIGHUP (users are re-read; the server also polls every few seconds)" ;;
     uninstall) cmd_uninstall "$@" ;;
-    user | sync | check) run_hsub "$cmd" "$@" ;;
+    user | sync | check | report | asn-update) run_hsub "$cmd" "$@" ;;
     version) printf 'hsub-ctl %s\n' "$INSTALLER_VERSION" ;;
-    help | -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+    help | -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command $cmd (try: hsub-ctl help)" ;;
   esac
 }
