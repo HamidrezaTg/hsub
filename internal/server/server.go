@@ -166,8 +166,13 @@ func (s *Server) clientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if s.cfg.TrustProxy {
+	if s.cfg.TrustProxy.On() {
 		if a, err := netip.ParseAddr(host); err == nil && a.Unmap().IsLoopback() {
+			if s.cfg.TrustProxy.Cloudflare() {
+				if p, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+					return p.Unmap().String()
+				}
+			}
 			// the proxy appends the address it saw; the rightmost entry is the one we can trust
 			parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 			if p, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {

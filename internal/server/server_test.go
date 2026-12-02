@@ -344,7 +344,8 @@ func TestClientIPTrust(t *testing.T) {
 		}
 		return r
 	}
-	on := &Server{cfg: &config.Config{TrustProxy: true}}
+	on := &Server{cfg: &config.Config{TrustProxy: "true"}}
+	cf := &Server{cfg: &config.Config{TrustProxy: "cloudflared"}}
 	off := &Server{cfg: &config.Config{}}
 	if got := on.clientIP(mk("127.0.0.1:5", "9.9.9.9, 203.0.113.7")); got != "203.0.113.7" {
 		t.Fatal(got)
@@ -354,6 +355,22 @@ func TestClientIPTrust(t *testing.T) {
 	}
 	if got := off.clientIP(mk("127.0.0.1:5", "203.0.113.7")); got != "127.0.0.1" {
 		t.Fatal(got)
+	}
+	r := mk("127.0.0.1:5", "9.9.9.9, 203.0.113.7")
+	r.Header.Set("CF-Connecting-IP", "2001:db8::5")
+	if got := cf.clientIP(r); got != "2001:db8::5" {
+		t.Fatal(got)
+	}
+	if got := on.clientIP(r); got != "203.0.113.7" {
+		t.Fatal("CF-Connecting-IP read without cloudflared:", got)
+	}
+	r = mk("198.51.100.1:5", "")
+	r.Header.Set("CF-Connecting-IP", "2001:db8::5")
+	if got := cf.clientIP(r); got != "198.51.100.1" {
+		t.Fatal("CF-Connecting-IP from a non-loopback peer:", got)
+	}
+	if got := cf.clientIP(mk("127.0.0.1:5", "203.0.113.7")); got != "203.0.113.7" {
+		t.Fatal("no CF header, fall back to XFF:", got)
 	}
 	if got := on.clientIP(mk("[::1]:5", "garbage")); got != "::1" {
 		t.Fatal(got)

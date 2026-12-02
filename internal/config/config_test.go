@@ -64,6 +64,24 @@ func TestReportKeys(t *testing.T) {
 	}
 }
 
+func TestTrustProxyForms(t *testing.T) {
+	for in, want := range map[string]Trust{"true": "true", "false": "", `"cloudflared"`: "cloudflared", `"true"`: "true", `""`: ""} {
+		c, err := Load(write(t, "base_path = \"abcdef123\"\ntrust_proxy = "+in))
+		if err != nil || c.TrustProxy != want {
+			t.Errorf("%s: %v %q", in, err, c.TrustProxy)
+		}
+	}
+	for _, in := range []string{`"nginx"`, "3"} {
+		if _, err := Load(write(t, "base_path = \"abcdef123\"\ntrust_proxy = "+in)); err == nil {
+			t.Errorf("accepted %s", in)
+		}
+	}
+	c, _ := Load(write(t, "base_path = \"abcdef123\"\ndata_dir = \"/x\""))
+	if c.ASNPath() != "/x/ip2asn-combined.tsv.gz" {
+		t.Error(c.ASNPath())
+	}
+}
+
 func TestExampleConfigLoads(t *testing.T) {
 	c, err := Load("../../deploy/hsub.example.toml")
 	if err != nil {

@@ -27,6 +27,40 @@ func (d *Duration) UnmarshalText(b []byte) error {
 
 func (d Duration) D() time.Duration { return time.Duration(d) }
 
+// Trust is trust_proxy: false, true (last X-Forwarded-For entry from a loopback peer) or "cloudflared"
+// (CF-Connecting-IP from a loopback peer, falling back to X-Forwarded-For).
+type Trust string
+
+// UnmarshalTOML accepts a bool or a string.
+func (t *Trust) UnmarshalTOML(v any) error {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			*t = "true"
+		} else {
+			*t = ""
+		}
+	case string:
+		switch x {
+		case "cloudflared", "true":
+			*t = Trust(x)
+		case "false", "":
+			*t = ""
+		default:
+			return fmt.Errorf("trust_proxy: %q is not true, false or \"cloudflared\"", x)
+		}
+	default:
+		return fmt.Errorf("trust_proxy must be true, false or \"cloudflared\"")
+	}
+	return nil
+}
+
+// On reports whether a loopback proxy is trusted at all.
+func (t Trust) On() bool { return t != "" }
+
+// Cloudflare reports whether CF-Connecting-IP is read.
+func (t Trust) Cloudflare() bool { return t == "cloudflared" }
+
 type Decoy struct {
 	HTMLFile   string `toml:"html_file"`
 	MinDelayMS int    `toml:"min_delay_ms"`
@@ -65,11 +99,12 @@ type Config struct {
 	BasePath      string   `toml:"base_path"`
 	PublicBase    string   `toml:"public_base"`
 	UsersFile     string   `toml:"users_file"`
-	TrustProxy    bool     `toml:"trust_proxy"`
+	TrustProxy    Trust    `toml:"trust_proxy"`
 	DataDir       string   `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
 	Reports       bool     `toml:"reports"`       // accept diagnostics reports from PTunnel
 	ReportDays    int      `toml:"report_days"`   // keep report files this many days
 	ReportMaxMB   int      `toml:"report_max_mb"` // total size cap of the report files; the oldest days go first
+	ASNDB         string   `toml:"asn_db"`        // iptoasn.com ip2asn-combined.tsv(.gz); default <data_dir>/ip2asn-combined.tsv.gz
 	UserAgent     string   `toml:"user_agent"`
 	ReloadPoll    Duration `toml:"reload_poll"`
 	DefaultTitle  string   `toml:"default_title"`
@@ -82,6 +117,14 @@ type Config struct {
 }
 
 var basePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// ASNPath is the IP-to-ASN table file.
+func (c *Config) ASNPath() string {
+	if c.ASNDB != "" {
+		return c.ASNDB
+	}
+	return filepath.Join(c.DataDir, "ip2asn-combined.tsv.gz")
+}
 
 // Defaults returns the configuration with every default filled in.
 func Defaults() Config {
