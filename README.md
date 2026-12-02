@@ -58,6 +58,30 @@ The server notices changes to the users file within 5 seconds (or `hsub-ctl relo
 | `user rotate-token NAME` | new URL, the old one stops working |
 | `user disable NAME` / `enable NAME` / `remove NAME` | |
 | `user set-hstun NAME [--add] [--clear] --hstun L / --hstun-pair P --hstun-name N` | replace or add hstun lines |
+| `user set-hstun NAME --file FILE\|-` / `--add-file FILE\|-` | replace, or add to, the hstun lines with the output of `hstun-ctl user lines` (lines or `--json`) |
+
+### One subscription, every way to reach the exit
+
+`hstun-ctl user lines NAME` (on the exit) prints one `hstun://` line per public path and carrier of that user (direct
+WebSocket, a Cloudflare chunk path, ...), all with the user's one key. PTunnel groups them into one server with several paths and
+picks the best. Hand them to hsub from the exit's shell or over ssh (the lines are private: they hold the user's key):
+
+```bash
+hstun-ctl --name helsinki user lines alice --label Helsinki | ssh hsub-host 'hsub-ctl user set-hstun alice --add-file -'
+# or from a file; --file replaces the user's hstun lines, --add-file keeps them and adds the new codes
+hsub-ctl user set-hstun alice --file alice-helsinki.json
+```
+
+`--add-file` skips a line whose code the user already has (the stored name stays; use `--file` to rename or to drop old paths).
+Input larger than 1 MiB or with more than 64 lines is refused, and a bad line changes nothing.
+
+### PTunnel gets only hstun lines
+
+PTunnel refuses a subscription that carries other links (vless, vmess, ...). When the request's `User-Agent` starts with `PTunnel/`,
+or the URL has `?client=ptunnel`, hsub answers with the user's hstun lines only (base64, `?format=plain` and `?format=json` keep their
+shape). The upstream panel is still asked, but only for `Subscription-Userinfo`, `Profile-Update-Interval`, `Profile-Title`,
+`Support-Url` and `Profile-Web-Page-Url`; the static `prepend`/`append` lines are left out too. Every other client keeps getting the
+merged subscription. The answer carries `Vary: User-Agent`; put a cache in front only if it honours that.
 
 ### Sync from 3x-ui (optional)
 

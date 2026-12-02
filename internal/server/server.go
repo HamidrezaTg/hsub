@@ -251,6 +251,13 @@ func (s *Server) fetchAll(ctx context.Context, urls []string) []fetched {
 	return out
 }
 
+// ptunnelClient reports whether the request comes from PTunnel: its User-Agent starts with "PTunnel/", or the
+// URL says ?client=ptunnel (for a client that cannot set its User-Agent). PTunnel refuses subscriptions that
+// carry upstream links, so it is answered with the user's hstun lines only.
+func ptunnelClient(r *http.Request) bool {
+	return strings.HasPrefix(r.UserAgent(), "PTunnel/") || r.URL.Query().Get("client") == "ptunnel"
+}
+
 func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, ip string) {
 	format := r.URL.Query().Get("format")
 	switch format {
@@ -285,7 +292,22 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 	var body []byte
 	ctype := "text/plain; charset=utf-8"
 	n := len(hl)
-	if format == "json" {
+	onlyHStun := ptunnelClient(r)
+	if onlyHStun {
+		// the upstream was fetched for its headers only; its links and the static lines stay out
+		if len(hl) == 0 {
+			s.log.Warn("PTunnel asked, but the user has no hstun lines", "user", u.Name)
+		}
+		switch format {
+		case "json":
+			body, _ = subs.MergeJSON(nil, hl)
+			ctype = "application/json; charset=utf-8"
+		case "plain":
+			body = subs.Plain(hlines)
+		default:
+			body = subs.Encode(hlines)
+		}
+	} else if format == "json" {
 		var raws [][]byte
 		for _, f := range ok {
 			raws = append(raws, f.Body)
@@ -319,10 +341,11 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 		}
 	}
 	s.headers(w, u, ok)
+	w.Header().Add("Vary", "User-Agent")
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
-	s.log.Info("served", "user", u.Name, "ip", ip, "format", format, "lines", n, "upstreams_failed", failed, "stale", stale)
+	s.log.Info("served", "user", u.Name, "ip", ip, "format", format, "hstun_only", onlyHStun, "lines", n, "upstreams_failed", failed, "stale", stale)
 }
 
 func safeHeader(v string) bool {

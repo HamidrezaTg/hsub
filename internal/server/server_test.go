@@ -405,3 +405,91 @@ func waitFor(t *testing.T, ok func() bool) {
 	}
 	t.Fatal("condition not reached")
 }
+
+func getUA(t *testing.T, url, ua string) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+func twoPathsEnv(t *testing.T) *env {
+	return newEnv(t, func(c *config.Config, u *users.User) {
+		u.HStun = []users.HLine{{Name: "Helsinki", Line: pairLine(t, "Helsinki")}, {Name: "Jery", Line: pairLine(t, "Jery")}}
+		c.Static.Prepend = []string{"vless://static@s.example.org:443#static"}
+	})
+}
+
+func TestPTunnelGetsOnlyHStunLines(t *testing.T) {
+	e := twoPathsEnv(t)
+	for _, tc := range []struct{ name, query, ua string }{
+		{"user agent", "", "PTunnel/0.6.0 (android)"},
+		{"client query", "?client=ptunnel", "Mozilla/5.0"},
+		{"client query no UA", "?client=ptunnel", ""},
+	} {
+		resp, body := getUA(t, e.url(tc.query), tc.ua)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %s", tc.name, resp.Status)
+		}
+		lines := subs.Decode([]byte(body))
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "hstun://") || !strings.HasSuffix(lines[0], "#Helsinki") || !strings.HasSuffix(lines[1], "#Jery") {
+			t.Fatalf("%s: lines %q", tc.name, lines)
+		}
+		if strings.Contains(body, "vless") {
+			t.Fatalf("%s: upstream link leaked into the PTunnel answer", tc.name)
+		}
+		// the headers still come from the upstream panel
+		if resp.Header.Get("Subscription-Userinfo") != "upload=10; download=20; total=1000; expire=1893456000" ||
+			resp.Header.Get("Profile-Update-Interval") != "6" || subs.TitleText(resp.Header.Get("Profile-Title")) != "Panel Title" ||
+			resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Vary"), "User-Agent") {
+			t.Fatalf("%s: headers %v", tc.name, resp.Header)
+		}
+	}
+	// plain and json keep their shape, still hstun only
+	_, plain := getUA(t, e.url("?format=plain"), "PTunnel/0.6.0")
+	if strings.Count(plain, "\n") != 2 || strings.Contains(plain, "vless") || !strings.HasPrefix(plain, "hstun://") {
+		t.Fatalf("plain: %q", plain)
+	}
+	_, js := getUA(t, e.url("?format=json"), "PTunnel/0.6.0")
+	var arr []map[string]any
+	if err := json.Unmarshal([]byte(js), &arr); err != nil || len(arr) != 2 || arr[0]["remarks"] != "Helsinki" {
+		t.Fatalf("json: %v %s", err, js)
+	}
+}
+
+func TestOtherClientsKeepTheMergedSub(t *testing.T) {
+	e := twoPathsEnv(t)
+	for _, ua := range []string{"", "v2rayNG/1.9", "Hiddify/2.0", "NotPTunnel/1.0", "ptunnel/1.0", "Mozilla PTunnel/1.0"} {
+		_, body := getUA(t, e.url(""), ua)
+		lines := subs.Decode([]byte(body))
+		if len(lines) != 7 || !strings.HasPrefix(lines[0], "vless://static@") || !strings.Contains(strings.Join(lines, "\n"), "trojan://p@b.example.org") {
+			t.Fatalf("UA %q: %d lines %q", ua, len(lines), lines)
+		}
+	}
+	// ?client=other is not a switch
+	_, body := getUA(t, e.url("?client=v2ray"), "")
+	if len(subs.Decode([]byte(body))) != 7 {
+		t.Fatal("an unknown client value changed the answer")
+	}
+}
+
+func TestPTunnelWithPanelDownStillGetsLines(t *testing.T) {
+	e := twoPathsEnv(t)
+	e.panel.down.Store(true)
+	resp, body := getUA(t, e.url(""), "PTunnel/0.6.0")
+	if resp.StatusCode != 200 || len(subs.Decode([]byte(body))) != 2 {
+		t.Fatalf("%s %q", resp.Status, body)
+	}
+	// defaults from the user's own settings fill the headers the panel could not
+	if resp.Header.Get("Profile-Update-Interval") == "" {
+		t.Fatal("no update interval")
+	}
+}
