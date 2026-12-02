@@ -36,6 +36,9 @@ const usage = `hsub ` + "%s" + `: subscription server for 3x-ui + hstun
                [--title T] [--interval HOURS] [--total BYTES] [--expire UNIX]
   hsub user list | show NAME [--url] | rotate-token NAME | disable NAME | enable NAME | remove NAME
   hsub user set-hstun NAME [--add] [--clear] [--hstun L] [--hstun-pair P --hstun-name N]
+  hsub report  [--user NAME] [--since 24h|7d] [--json]   summaries of PTunnel diagnostics reports
+  hsub report show NAME [--last N]       raw reports (pretty JSON, logs included)
+  hsub asn-update [--url URL]            download the IP-to-ASN table (iptoasn.com) into data_dir
   hsub version
 
 The config is read from -config, $HSUB_CONFIG or ` + defaultConfig + `.
@@ -62,6 +65,10 @@ func run(args []string, out, errw io.Writer) error {
 		return cmdSync(args[1:], out)
 	case "user":
 		return cmdUser(args[1:], out)
+	case "report":
+		return cmdReport(args[1:], out)
+	case "asn-update":
+		return cmdASNUpdate(args[1:], out)
 	case "version", "-v", "--version":
 		fmt.Fprintln(out, "hsub", version)
 		return nil

@@ -3,7 +3,12 @@ package asn
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -77,5 +82,52 @@ func TestParseGzipAndErrors(t *testing.T) {
 	}
 	if _, err := Parse(strings.NewReader("\x1f\x8b not gzip")); err == nil {
 		t.Error("accepted broken gzip")
+	}
+}
+
+func TestDownload(t *testing.T) {
+	var body []byte
+	status := 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != 200 {
+			http.Error(w, "no", status)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "data", "ip2asn.tsv.gz")
+	var gzb bytes.Buffer
+	zw := gzip.NewWriter(&gzb)
+	_, _ = zw.Write([]byte(table))
+	zw.Close()
+	body = gzb.Bytes()
+	n, err := Download(context.Background(), srv.URL, dest)
+	if err != nil || n != 5 {
+		t.Fatal(n, err)
+	}
+	if fi, err := os.Stat(dest); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatal(fi, err)
+	}
+	if db, err := Load(dest); err != nil || db.Len() != 5 {
+		t.Fatal(err)
+	}
+	// failures leave the good table in place and no temp files behind
+	for name, f := range map[string]func(){
+		"http error": func() { status = 500 },
+		"junk":       func() { status = 200; body = []byte("<html>blocked</html>") },
+		"truncated":  func() { body = gzb.Bytes()[:gzb.Len()/2] },
+		"too big":    func() { body = make([]byte, MaxDownload+10) },
+	} {
+		f()
+		if _, err := Download(context.Background(), srv.URL, dest); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if db, err := Load(dest); err != nil || db.Len() != 5 {
+			t.Fatalf("%s: old table damaged: %v", name, err)
+		}
+		if ents, _ := os.ReadDir(filepath.Dir(dest)); len(ents) != 1 {
+			t.Fatalf("%s: leftovers %v", name, ents)
+		}
 	}
 }
