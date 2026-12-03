@@ -91,3 +91,17 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func TestMirrors(t *testing.T) {
+	c, err := Load(write(t, "base_path = \"abcdef123\"\nmirrors = [\"https://a.example.org\", \"https://b.example.org:8443/x\"]"))
+	if err != nil || len(c.Mirrors) != 2 {
+		t.Fatalf("%v %+v", err, c.Mirrors)
+	}
+	for _, s := range []string{`["http://a.example.org"]`, `["a.example.org"]`, `["https://"]`, `["https://u:p@a.example.org"]`,
+		`["https://a.example.org?x=1"]`, `["https://a.example.org/#f"]`, `["https://a.example.org, https://b.example.org"]`,
+		`["https://1.example.org","https://2.example.org","https://3.example.org","https://4.example.org","https://5.example.org","https://6.example.org"]`} {
+		if _, err := Load(write(t, "base_path = \"abcdef123\"\nmirrors = "+s)); err == nil {
+			t.Errorf("accepted: %s", s)
+		}
+	}
+}

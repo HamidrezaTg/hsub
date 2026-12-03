@@ -360,3 +360,16 @@ func TestSetUsageAndHeader(t *testing.T) {
 		t.Fatal("--clear kept usage")
 	}
 }
+
+func TestUserShowURLMirrors(t *testing.T) {
+	e := newTenv(t, "mirrors = [\"https://m1.example.org\", \"https://m2.example.org/\"]\n")
+	e.hsub("user", "add", "alice", "--upstream", "https://panel.example.org:2096/sub/x")
+	lines := strings.Fields(e.hsub("user", "show", "alice", "--url"))
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "https://sub.example.org/basepath1/") {
+		t.Fatal(lines)
+	}
+	tok := strings.TrimPrefix(lines[0], "https://sub.example.org/basepath1/")
+	if lines[1] != "https://m1.example.org/basepath1/"+tok || lines[2] != "https://m2.example.org/basepath1/"+tok {
+		t.Fatal(lines)
+	}
+}
