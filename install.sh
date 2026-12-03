@@ -15,7 +15,7 @@
 set -Eeuo pipefail
 pwd >/dev/null 2>&1 || cd / 2>/dev/null || true
 
-INSTALLER_VERSION="0.1.0"
+INSTALLER_VERSION="0.2.0"
 REPO="${HSUB_REPO:-HamidrezaTg/hsub}"
 WANT_VERSION="${HSUB_VERSION:-}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
