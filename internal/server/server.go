@@ -302,11 +302,17 @@ func (s *Server) fetchAll(ctx context.Context, urls []string) []fetched {
 	return out
 }
 
-// ptunnelClient reports whether the request comes from PTunnel: its User-Agent starts with "PTunnel/", or the
-// URL says ?client=ptunnel (for a client that cannot set its User-Agent). PTunnel refuses subscriptions that
-// carry upstream links, so it is answered with the user's hstun lines only.
+// ptunnelClient reports whether the request comes from PTunnel or the hstun agent: its User-Agent starts with
+// "PTunnel/" or "hstun-agent/", or the URL says ?client=ptunnel or ?client=hstun-agent (for a client that cannot
+// set its User-Agent). They refuse subscriptions that carry upstream links, so they are answered with the user's
+// hstun lines only.
 func ptunnelClient(r *http.Request) bool {
-	return strings.HasPrefix(r.UserAgent(), "PTunnel/") || r.URL.Query().Get("client") == "ptunnel"
+	ua := r.UserAgent()
+	if strings.HasPrefix(ua, "PTunnel/") || strings.HasPrefix(ua, "hstun-agent/") {
+		return true
+	}
+	c := r.URL.Query().Get("client")
+	return c == "ptunnel" || c == "hstun-agent"
 }
 
 func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, ip string) {
@@ -394,6 +400,14 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 	s.headers(w, u, ok)
 	if onlyHStun && s.cfg.Reports {
 		w.Header().Set("PTunnel-Report", "1") // this server takes diagnostics reports at <url>/report
+	}
+	if onlyHStun && len(s.cfg.Mirrors) > 0 {
+		// the same path and token on every other public base; the header is never logged (it holds the token)
+		var m []string
+		for _, b := range s.cfg.Mirrors {
+			m = append(m, strings.TrimRight(b, "/")+"/"+s.cfg.BasePath+"/"+u.Token)
+		}
+		w.Header().Set("PTunnel-Mirrors", strings.Join(m, ", "))
 	}
 	w.Header().Add("Vary", "User-Agent")
 	w.Header().Set("Content-Type", ctype)

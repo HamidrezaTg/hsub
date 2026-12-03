@@ -512,3 +512,48 @@ func TestPTunnelWithPanelDownStillGetsLines(t *testing.T) {
 		t.Fatal("no update interval")
 	}
 }
+
+func TestHStunAgentGetsOnlyHStunLines(t *testing.T) {
+	e := twoPathsEnv(t)
+	for _, tc := range []struct{ query, ua string }{
+		{"", "hstun-agent/0.11.0 (linux)"},
+		{"?client=hstun-agent", "Mozilla/5.0"},
+		{"?client=hstun-agent", ""},
+	} {
+		resp, body := getUA(t, e.url(tc.query), tc.ua)
+		lines := subs.Decode([]byte(body))
+		if resp.StatusCode != 200 || len(lines) != 2 || !strings.HasPrefix(lines[0], "hstun://") || strings.Contains(body, "vless") {
+			t.Fatalf("%v: %s %q", tc, resp.Status, lines)
+		}
+		if resp.Header.Get("PTunnel-Report") != "1" || !strings.Contains(resp.Header.Get("Vary"), "User-Agent") {
+			t.Fatalf("%v: headers %v", tc, resp.Header)
+		}
+	}
+	for _, ua := range []string{"NotHstun-agent/1", "hstun-agent", "Mozilla hstun-agent/1"} {
+		if _, body := getUA(t, e.url(""), ua); len(subs.Decode([]byte(body))) != 7 {
+			t.Fatalf("UA %q got the hstun-only answer", ua)
+		}
+	}
+}
+
+func TestMirrorsHeader(t *testing.T) {
+	e := newEnv(t, func(c *config.Config, u *users.User) {
+		c.Mirrors = []string{"https://m1.example.org", "https://m2.example.org/"}
+	})
+	want := "https://m1.example.org/" + base + "/" + e.user.Token + ", https://m2.example.org/" + base + "/" + e.user.Token
+	for _, tc := range []struct{ query, ua string }{{"", "PTunnel/0.6.0"}, {"", "hstun-agent/0.11.0"}, {"?client=hstun-agent", ""}, {"?format=plain", "PTunnel/0.6.0"}} {
+		resp, _ := getUA(t, e.url(tc.query), tc.ua)
+		if got := resp.Header.Get("PTunnel-Mirrors"); got != want {
+			t.Errorf("%v: %q", tc, got)
+		}
+	}
+	for _, ua := range []string{"", "v2rayNG/1.9"} {
+		if resp, _ := getUA(t, e.url(""), ua); resp.Header.Get("PTunnel-Mirrors") != "" {
+			t.Errorf("%q got the mirrors header", ua)
+		}
+	}
+	none := newEnv(t, nil)
+	if resp, _ := getUA(t, none.url(""), "PTunnel/0.6.0"); resp.Header.Get("PTunnel-Mirrors") != "" {
+		t.Error("header without mirrors")
+	}
+}

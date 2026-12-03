@@ -266,3 +266,17 @@ func TestPTunnelReportHeader(t *testing.T) {
 		t.Error("header with reports disabled")
 	}
 }
+
+func TestAgentReportAccepted(t *testing.T) {
+	for _, osv := range []string{"linux 6.8 amd64", "windows 11 amd64"} {
+		e := newEnv(t, nil)
+		body := `{"v":1,"app":"0.11.0","os":"` + osv + `","net":"other","since":1,"until":2,"paths":[]}`
+		if resp, _ := post(t, e.reportURL(), "application/json", "", []byte(body)); resp.StatusCode != 204 {
+			t.Fatalf("%s: %s", osv, resp.Status)
+		}
+		rs := e.stored(t)
+		if len(rs) != 1 || rs[0].Net != "other" || rs[0].OS != osv {
+			t.Fatalf("%s: %+v", osv, rs)
+		}
+	}
+}
