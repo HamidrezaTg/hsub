@@ -14,7 +14,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$tmp/key" -C test
 ssh-keygen -Y sign -q -f "$tmp/key" -n hsub-release "$rel/SHA256SUMS"
 tarball=$(ls "$rel"/hsub_*.tar.gz)
 
-export HSUB_TEST=1 HSUB_ETC="$tmp/etc" HSUB_BIN_DIR="$tmp/bin" HSUB_SHARE_DIR="$tmp/share" HSUB_SYSTEMD_DIR="$tmp/systemd"
+export HSUB_TEST=1 HSUB_ETC="$tmp/etc" HSUB_BIN_DIR="$tmp/bin" HSUB_SHARE_DIR="$tmp/share" HSUB_SYSTEMD_DIR="$tmp/systemd" HSUB_DATA_DIR="$tmp/data"
 export HSUB_TARBALL="$tarball" HSUB_TEST_RELEASE_PUBKEY
 HSUB_TEST_RELEASE_PUBKEY=$(cut -d' ' -f1,2 "$tmp/key.pub")
 mkdir -p "$HSUB_SYSTEMD_DIR"
@@ -29,6 +29,12 @@ grep -Eq '^base_path = "[0-9a-f]{16}"' "$tmp/etc/hsub.toml" || fail "random base
 [ "$(stat -c %a "$tmp/etc/users.json")" = 600 ] || fail "users.json mode"
 grep -q 'NoNewPrivileges=true' "$tmp/systemd/hsub.service" || fail "unit hardening"
 grep -q "ExecStart=$tmp/bin/hsub serve -config $tmp/etc/hsub.toml" "$tmp/systemd/hsub.service" || fail "unit ExecStart"
+grep -q '^StateDirectory=hsub' "$tmp/systemd/hsub.service" || fail "unit StateDirectory"
+grep -q '^StateDirectoryMode=0700' "$tmp/systemd/hsub.service" || fail "unit StateDirectoryMode"
+grep -q "ExecStart=$tmp/bin/hsub asn-update -config $tmp/etc/hsub.toml" "$tmp/systemd/hsub-asn.service" || fail "asn unit"
+grep -q '^OnCalendar=weekly' "$tmp/systemd/hsub-asn.timer" || fail "asn timer"
+grep -q "^data_dir = \"$tmp/data\"" "$tmp/etc/hsub.toml" || fail "data_dir"
+grep -q '^reports = true' "$tmp/etc/hsub.toml" || fail "reports key"
 base1=$(sed -n 's/^base_path = "\(.*\)"/\1/p' "$tmp/etc/hsub.toml")
 
 echo "2. user passthrough"
@@ -37,6 +43,18 @@ grep -q "https://sub.example.org/$base1/" "$tmp/out" || { cat "$tmp/out"; fail "
 ctl user list | grep -q alice || fail "user list"
 ctl status >/dev/null || fail "status"
 
+echo "2b. report passthrough"
+ctl report | grep -q 'no reports' || fail "report with no data"
+mkdir -p "$tmp/data/reports"
+printf '{"v":1,"app":"0.10.0","user":"alice","received":%s,"paths":[]}\n' "$(date +%s)" >"$tmp/data/reports/$(date -u +%F).jsonl"
+ctl report --user alice --json | grep -q '"app": "0.10.0"' || fail "report --json"
+ctl report show alice | grep -q '"user": "alice"' || fail "report show"
+if ctl report show nobody >/dev/null 2>&1; then fail "report show for an unknown user"; fi
+echo "2c. notify and set-usage passthrough"
+ctl notify status | grep -q 'off' || fail "notify status"
+printf '{"up":5,"down":6,"quota":100,"exit":"e1"}' | ctl user set-usage alice --file - | grep -q 'usage of exit e1 stored' || fail "set-usage passthrough"
+ctl user show alice | grep -q 'usage:     e1' || fail "set-usage was not stored"
+
 echo "3. reinstall keeps config and users"
 ctl install >/dev/null 2>&1
 [ "$(sed -n 's/^base_path = "\(.*\)"/\1/p' "$tmp/etc/hsub.toml")" = "$base1" ] || fail "base_path changed on re-install"
@@ -44,6 +62,12 @@ ctl user list | grep -q alice || fail "user lost"
 
 echo "4. update from the same release"
 ctl update >/dev/null 2>&1 || fail "update"
+
+echo "4b. update re-renders an old unit that has no StateDirectory"
+sed -i '/^StateDirectory/d' "$tmp/systemd/hsub.service"
+rm -f "$tmp/systemd/hsub-asn.timer"
+ctl update >/dev/null 2>&1 || fail "update of an old unit"
+grep -q '^StateDirectory=hsub' "$tmp/systemd/hsub.service" && [ -f "$tmp/systemd/hsub-asn.timer" ] || fail "unit not re-rendered"
 
 echo "5. a tampered tarball is refused"
 bad="$tmp/bad"; mkdir "$bad"; cp "$rel"/* "$bad/"
@@ -66,7 +90,9 @@ grep -q 'no SHA256SUMS.sig' "$tmp/out" || fail "no message"
 echo "8. uninstall keeps data, --purge removes it"
 ctl uninstall --yes >/dev/null
 [ ! -e "$tmp/bin/hsub" ] && [ -f "$tmp/etc/users.json" ] || fail "uninstall"
-ctl install >/dev/null 2>&1
+ctl install --force-config --trust-proxy=cloudflared >/dev/null 2>&1
+grep -q '^trust_proxy = "cloudflared"' "$tmp/etc/hsub.toml" || fail "trust_proxy=cloudflared"
 ctl uninstall --purge --yes >/dev/null
-[ ! -e "$tmp/etc" ] || fail "purge"
+[ ! -e "$tmp/etc" ] && [ ! -e "$tmp/data" ] || fail "purge"
+[ ! -e "$tmp/systemd/hsub-asn.timer" ] || fail "timer unit left behind"
 echo "install tests passed"

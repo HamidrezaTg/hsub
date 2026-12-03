@@ -30,21 +30,34 @@ type HLine struct {
 	Line string `json:"line"`
 }
 
+// UsageRec is what one exit reported about the user (hstun-ctl user usage NAME --json, stored by
+// hsub user set-usage): bytes of the current quota period, the quota, the key's expiry. hsub never
+// asks an exit itself.
+type UsageRec struct {
+	Exit    string `json:"exit"`
+	Up      int64  `json:"up"`
+	Down    int64  `json:"down"`
+	Quota   int64  `json:"quota,omitempty"`  // bytes; 0 = no quota on that exit
+	Expire  int64  `json:"expire,omitempty"` // Unix seconds; 0 = never
+	Updated int64  `json:"updated"`          // Unix seconds, when the exit measured it
+}
+
 // User is one subscriber.
 type User struct {
-	Name          string    `json:"name"`
-	Token         string    `json:"token"`
-	Upstreams     []string  `json:"upstreams,omitempty"`
-	JSONUpstreams []string  `json:"json_upstreams,omitempty"`
-	HStun         []HLine   `json:"hstun,omitempty"`
-	Title         string    `json:"title,omitempty"`
-	Interval      int       `json:"interval,omitempty"`
-	Total         int64     `json:"total,omitempty"` // bytes, used when no upstream gives Subscription-Userinfo
-	Expire        int64     `json:"expire,omitempty"`
-	Enabled       bool      `json:"enabled"`
-	Created       time.Time `json:"created"`
-	XUISubID      string    `json:"xui_sub_id,omitempty"`
-	SyncDisabled  bool      `json:"sync_disabled,omitempty"` // disabled by hsub sync, so sync may enable it again
+	Name          string     `json:"name"`
+	Token         string     `json:"token"`
+	Upstreams     []string   `json:"upstreams,omitempty"`
+	JSONUpstreams []string   `json:"json_upstreams,omitempty"`
+	HStun         []HLine    `json:"hstun,omitempty"`
+	Title         string     `json:"title,omitempty"`
+	Interval      int        `json:"interval,omitempty"`
+	Total         int64      `json:"total,omitempty"` // bytes, used when no upstream gives Subscription-Userinfo
+	Expire        int64      `json:"expire,omitempty"`
+	Enabled       bool       `json:"enabled"`
+	Created       time.Time  `json:"created"`
+	XUISubID      string     `json:"xui_sub_id,omitempty"`
+	Usage         []UsageRec `json:"usage,omitempty"`         // one record per exit, from hsub user set-usage
+	SyncDisabled  bool       `json:"sync_disabled,omitempty"` // disabled by hsub sync, so sync may enable it again
 }
 
 // File is the on-disk document.
@@ -255,4 +268,36 @@ func CheckMode(path string) string {
 		return fmt.Sprintf("%s has mode %04o; it holds secrets, use chmod 600", path, st.Mode().Perm())
 	}
 	return ""
+}
+
+// SumUsage adds the records that are not older than maxAge (0 = no limit) into the numbers of
+// Subscription-Userinfo: upload and download are summed over the exits, total is the sum of the
+// quotas that exist, expire is the earliest expiry (the first exit to stop working). ok is false when
+// no record is fresh enough.
+func SumUsage(recs []UsageRec, now time.Time, maxAge time.Duration) (up, down, total, expire int64, ok bool) {
+	for _, r := range recs {
+		if maxAge > 0 && now.Sub(time.Unix(r.Updated, 0)) > maxAge {
+			continue
+		}
+		ok = true
+		up += r.Up
+		down += r.Down
+		total += r.Quota
+		if r.Expire > 0 && (expire == 0 || r.Expire < expire) {
+			expire = r.Expire
+		}
+	}
+	return
+}
+
+// SetUsage stores r as the user's record for r.Exit (replacing the old one).
+func (u *User) SetUsage(r UsageRec) {
+	for i := range u.Usage {
+		if u.Usage[i].Exit == r.Exit {
+			u.Usage[i] = r
+			return
+		}
+	}
+	u.Usage = append(u.Usage, r)
+	sort.Slice(u.Usage, func(i, j int) bool { return u.Usage[i].Exit < u.Usage[j].Exit })
 }

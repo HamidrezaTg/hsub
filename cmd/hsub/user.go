@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -15,6 +17,9 @@ import (
 	"hsub/internal/upstream"
 	"hsub/internal/users"
 )
+
+// stdin is where `--file -` reads from (a test hook).
+var stdin io.Reader = os.Stdin
 
 type listFlag []string
 
@@ -99,7 +104,7 @@ func userURL(cfg *config.Config, u *users.User) string {
 
 func cmdUser(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("user: add|list|show|rotate-token|disable|enable|remove|set-hstun")
+		return errors.New("user: add|list|show|rotate-token|disable|enable|remove|set-hstun|set-usage")
 	}
 	sub, args := args[0], args[1:]
 	fs := newFlagSet("user " + sub)
@@ -114,6 +119,9 @@ func cmdUser(args []string, out io.Writer) error {
 		showURL   = fs.Bool("url", false, "print only the subscription URL")
 		add       = fs.Bool("add", false, "add to the existing hstun lines instead of replacing them")
 		clear     = fs.Bool("clear", false, "remove all hstun lines")
+		file      = fs.String("file", "", "set-hstun: replace the hstun lines with the output of `hstun-ctl user lines` (a file, or - for stdin; lines or --json)")
+		exitName  = fs.String("exit", "", "set-usage: the exit this record is from (default: the \"exit\" field of the JSON, else \"default\")")
+		addFile   = fs.String("add-file", "", "set-hstun: add the lines of that output (a file, or -) to the existing ones")
 	)
 	fs.Var(&ups, "upstream", "3x-ui subscription URL (repeatable)")
 	fs.Var(&jups, "json-upstream", "3x-ui JSON subscription URL (repeatable)")
@@ -196,6 +204,9 @@ func cmdUser(args []string, out io.Writer) error {
 			p, _ := hline.Parse(h.Line)
 			fmt.Fprintf(out, "hstun:     %s  [%s]\n", h.Name, hline.KeyID(p.Body))
 		}
+		for _, r := range u.Usage {
+			fmt.Fprintf(out, "usage:     %s  up %d  down %d  quota %d  expire %d  updated %s\n", r.Exit, r.Up, r.Down, r.Quota, r.Expire, time.Unix(r.Updated, 0).UTC().Format(time.RFC3339))
+		}
 		fmt.Fprintln(out, "(hsub user show NAME --url prints the secret URL)")
 		return nil
 	case "rotate-token":
@@ -234,19 +245,54 @@ func cmdUser(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "user %s removed\n", name)
 		return nil
+	case "set-usage":
+		if *clear {
+			if err := mutate(path, name, func(x *users.User) error { x.Usage = nil; return nil }); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "user %s: stored usage removed\n", name)
+			return nil
+		}
+		if *file == "" {
+			return errors.New("give --file FILE (or - for stdin): the output of `hstun-ctl user usage NAME --json`; --clear removes the stored usage")
+		}
+		rec, err := readUsage(*file, *exitName)
+		if err != nil {
+			return err
+		}
+		if err := mutate(path, name, func(x *users.User) error { x.SetUsage(rec); return nil }); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "user %s: usage of exit %s stored (up %d, down %d, quota %d)\n", name, rec.Exit, rec.Up, rec.Down, rec.Quota)
+		return nil
 	case "set-hstun":
 		lines, err := hf.build(name)
 		if err != nil {
 			return err
 		}
-		if len(lines) == 0 && !*clear {
-			return errors.New("give --hstun or --hstun-pair (or --clear to remove all)")
+		if *file != "" && *addFile != "" {
+			return errors.New("use --file or --add-file, not both")
+		}
+		var imported []users.HLine
+		if src := *file + *addFile; src != "" {
+			if imported, err = readImport(src, name); err != nil {
+				return err
+			}
+		}
+		fileReplaces := *file != ""
+		if len(lines)+len(imported) == 0 && !*clear {
+			return errors.New("give --hstun, --hstun-pair, --file or --add-file (or --clear to remove all)")
 		}
 		if err := mutate(path, name, func(x *users.User) error {
-			if *add {
+			if *add || *addFile != "" {
 				x.HStun = append(x.HStun, lines...)
 			} else {
 				x.HStun = lines
+			}
+			if fileReplaces && !*add {
+				x.HStun = append(x.HStun, imported...) // lines (flags) first, then the file's: both replace
+			} else {
+				x.HStun = appendNew(x.HStun, imported)
 			}
 			return nil
 		}); err != nil {
@@ -256,6 +302,49 @@ func cmdUser(args []string, out io.Writer) error {
 		return nil
 	}
 	return fmt.Errorf("unknown user command %q", sub)
+}
+
+// readImport reads `hstun-ctl user lines` output from a file or stdin (-) and returns the lines.
+func readImport(src, defName string) ([]users.HLine, error) {
+	var r io.Reader = stdin
+	if src != "-" {
+		f, err := os.Open(src)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	named, err := hline.ParseImport(b, defName)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]users.HLine, len(named))
+	for i, n := range named {
+		out[i] = users.HLine{Name: n.Name, Line: n.Line}
+	}
+	return out, nil
+}
+
+// appendNew adds the lines whose code is not stored yet (the same code under another name is the same path;
+// the stored name stays, use --file to rename).
+func appendNew(have, add []users.HLine) []users.HLine {
+	body := func(l string) string { p, _ := hline.Parse(l); return p.Body }
+	seen := map[string]bool{}
+	for _, h := range have {
+		seen[body(h.Line)] = true
+	}
+	for _, h := range add {
+		if b := body(h.Line); !seen[b] {
+			seen[b] = true
+			have = append(have, h)
+		}
+	}
+	return have
 }
 
 func mutate(path, name string, fn func(*users.User) error) error {
@@ -301,4 +390,57 @@ func redactURL(s string) string {
 		return "?"
 	}
 	return u.Scheme + "://" + upstream.Host(s) + "/..."
+}
+
+// readUsage reads `hstun-ctl user usage NAME --json` from a file or stdin (-). It takes up, down, quota
+// (or total_quota), expires (or expire), exit and updated; nothing else is kept, so the key-free JSON of
+// the exit is all that is needed.
+func readUsage(src, exit string) (users.UsageRec, error) {
+	var rec users.UsageRec
+	var r io.Reader = stdin
+	if src != "-" {
+		f, err := os.Open(src)
+		if err != nil {
+			return rec, err
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
+	if err != nil {
+		return rec, err
+	}
+	if len(b) > 1<<20 {
+		return rec, errors.New("usage JSON is larger than 1 MiB")
+	}
+	var in struct {
+		Exit       string `json:"exit"`
+		Up         *int64 `json:"up"`
+		Down       *int64 `json:"down"`
+		Quota      int64  `json:"quota"`
+		TotalQuota int64  `json:"total_quota"`
+		Expires    int64  `json:"expires"`
+		Expire     int64  `json:"expire"`
+		Updated    int64  `json:"updated"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return rec, fmt.Errorf("usage JSON: %w", err)
+	}
+	if in.Up == nil || in.Down == nil || *in.Up < 0 || *in.Down < 0 {
+		return rec, errors.New("usage JSON needs non-negative up and down (bytes)")
+	}
+	rec = users.UsageRec{Exit: exit, Up: *in.Up, Down: *in.Down, Quota: max(in.Quota, in.TotalQuota), Expire: max(in.Expires, in.Expire), Updated: in.Updated}
+	if rec.Exit == "" {
+		rec.Exit = in.Exit
+	}
+	if rec.Exit == "" {
+		rec.Exit = "default"
+	}
+	if len(rec.Exit) > 64 || strings.ContainsAny(rec.Exit, "\r\n\x00") {
+		return rec, errors.New("exit name must be at most 64 characters")
+	}
+	if rec.Updated <= 0 {
+		rec.Updated = time.Now().Unix()
+	}
+	return rec, nil
 }

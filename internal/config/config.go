@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -25,6 +26,40 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 
 func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// Trust is trust_proxy: false, true (last X-Forwarded-For entry from a loopback peer) or "cloudflared"
+// (CF-Connecting-IP from a loopback peer, falling back to X-Forwarded-For).
+type Trust string
+
+// UnmarshalTOML accepts a bool or a string.
+func (t *Trust) UnmarshalTOML(v any) error {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			*t = "true"
+		} else {
+			*t = ""
+		}
+	case string:
+		switch x {
+		case "cloudflared", "true":
+			*t = Trust(x)
+		case "false", "":
+			*t = ""
+		default:
+			return fmt.Errorf("trust_proxy: %q is not true, false or \"cloudflared\"", x)
+		}
+	default:
+		return fmt.Errorf("trust_proxy must be true, false or \"cloudflared\"")
+	}
+	return nil
+}
+
+// On reports whether a loopback proxy is trusted at all.
+func (t Trust) On() bool { return t != "" }
+
+// Cloudflare reports whether CF-Connecting-IP is read.
+func (t Trust) Cloudflare() bool { return t == "cloudflared" }
 
 type Decoy struct {
 	HTMLFile   string `toml:"html_file"`
@@ -64,29 +99,51 @@ type Config struct {
 	BasePath      string   `toml:"base_path"`
 	PublicBase    string   `toml:"public_base"`
 	UsersFile     string   `toml:"users_file"`
-	TrustProxy    bool     `toml:"trust_proxy"`
+	TrustProxy    Trust    `toml:"trust_proxy"`
+	DataDir       string   `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
+	Reports       bool     `toml:"reports"`       // accept diagnostics reports from PTunnel
+	ReportDays    int      `toml:"report_days"`   // keep report files this many days
+	ReportMaxMB   int      `toml:"report_max_mb"` // total size cap of the report files; the oldest days go first
+	ASNDB         string   `toml:"asn_db"`        // iptoasn.com ip2asn-combined.tsv(.gz); default <data_dir>/ip2asn-combined.tsv.gz
+	NotifyFile    string   `toml:"notify_file"`   // Telegram bot token and chat id (hsub notify set); missing = no notifications
 	UserAgent     string   `toml:"user_agent"`
 	ReloadPoll    Duration `toml:"reload_poll"`
 	DefaultTitle  string   `toml:"default_title"`
 	DefaultPeriod int      `toml:"default_interval"`
-	Decoy         Decoy    `toml:"decoy"`
-	Cache         Cache    `toml:"cache"`
-	Rate          Rate     `toml:"rate"`
-	Static        Static   `toml:"static"`
-	XUI           XUI      `toml:"xui"`
+	// UsageMaxAge: stored usage (hsub user set-usage) older than this is ignored and the upstream header is used.
+	UsageMaxAge Duration `toml:"usage_max_age"`
+	Decoy       Decoy    `toml:"decoy"`
+	Cache       Cache    `toml:"cache"`
+	Rate        Rate     `toml:"rate"`
+	Static      Static   `toml:"static"`
+	XUI         XUI      `toml:"xui"`
 }
 
 var basePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// ASNPath is the IP-to-ASN table file.
+func (c *Config) ASNPath() string {
+	if c.ASNDB != "" {
+		return c.ASNDB
+	}
+	return filepath.Join(c.DataDir, "ip2asn-combined.tsv.gz")
+}
 
 // Defaults returns the configuration with every default filled in.
 func Defaults() Config {
 	return Config{
 		Listen:        "127.0.0.1:18480",
 		UsersFile:     "/etc/hsub/users.json",
+		DataDir:       "/var/lib/hsub",
+		Reports:       true,
+		ReportDays:    30,
+		ReportMaxMB:   200,
+		NotifyFile:    "/etc/hsub/notify.conf",
 		UserAgent:     "v2rayNG/1.9.39",
 		ReloadPoll:    Duration(5 * time.Second),
 		DefaultTitle:  "hsub",
 		DefaultPeriod: 12,
+		UsageMaxAge:   Duration(72 * time.Hour),
 		Decoy:         Decoy{MinDelayMS: 20, MaxDelayMS: 200},
 		Cache: Cache{TTL: Duration(5 * time.Minute), StaleMax: Duration(24 * time.Hour),
 			Timeout: Duration(10 * time.Second), MaxBody: 1 << 20},
@@ -132,11 +189,23 @@ func (c *Config) Validate() error {
 	if c.DefaultPeriod < 1 {
 		return errors.New("default_interval must be at least 1 (hours)")
 	}
+	if c.UsageMaxAge.D() < 0 {
+		return errors.New("usage_max_age must not be negative (0 = never ignore stored usage)")
+	}
 	if c.ReloadPoll.D() < time.Second {
 		return errors.New("reload_poll must be at least 1s")
 	}
 	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
 		return errors.New("public_base must start with https:// (or http://)")
+	}
+	if c.ReportDays < 1 || c.ReportDays > 3650 {
+		return errors.New("report_days must be between 1 and 3650")
+	}
+	if c.ReportMaxMB < 1 || c.ReportMaxMB > 100000 {
+		return errors.New("report_max_mb must be between 1 and 100000")
+	}
+	if c.Reports && !filepath.IsAbs(c.DataDir) {
+		return errors.New("data_dir must be an absolute path when reports are enabled")
 	}
 	if c.XUI.Enabled {
 		if c.XUI.PanelURL == "" || c.XUI.CredentialsFile == "" || c.XUI.SubBase == "" {

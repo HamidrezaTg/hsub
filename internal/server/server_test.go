@@ -78,6 +78,7 @@ type env struct {
 	panel *panel
 	user  users.User
 	slept []time.Duration
+	skew  atomic.Int64 // added to the server clock (nanoseconds)
 }
 
 func newEnv(t *testing.T, mut func(*config.Config, *users.User)) *env {
@@ -85,6 +86,7 @@ func newEnv(t *testing.T, mut func(*config.Config, *users.User)) *env {
 	e := &env{panel: newPanel(t)}
 	cfg := config.Defaults()
 	cfg.BasePath = base
+	cfg.DataDir = filepath.Join(t.TempDir(), "data")
 	cfg.UsersFile = filepath.Join(t.TempDir(), "users.json")
 	cfg.Rate = config.Rate{}
 	cfg.ReloadPoll = config.Duration(20 * time.Millisecond)
@@ -100,7 +102,7 @@ func newEnv(t *testing.T, mut func(*config.Config, *users.User)) *env {
 	if err := users.Write(cfg.UsersFile, &users.File{Users: []users.User{e.user}}); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(&cfg, quiet(), Options{Sleep: func(d time.Duration) { e.slept = append(e.slept, d) }})
+	s, err := New(&cfg, quiet(), Options{Now: func() time.Time { return time.Now().Add(time.Duration(e.skew.Load())) }, Sleep: func(d time.Duration) { e.slept = append(e.slept, d) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +346,8 @@ func TestClientIPTrust(t *testing.T) {
 		}
 		return r
 	}
-	on := &Server{cfg: &config.Config{TrustProxy: true}}
+	on := &Server{cfg: &config.Config{TrustProxy: "true"}}
+	cf := &Server{cfg: &config.Config{TrustProxy: "cloudflared"}}
 	off := &Server{cfg: &config.Config{}}
 	if got := on.clientIP(mk("127.0.0.1:5", "9.9.9.9, 203.0.113.7")); got != "203.0.113.7" {
 		t.Fatal(got)
@@ -354,6 +357,22 @@ func TestClientIPTrust(t *testing.T) {
 	}
 	if got := off.clientIP(mk("127.0.0.1:5", "203.0.113.7")); got != "127.0.0.1" {
 		t.Fatal(got)
+	}
+	r := mk("127.0.0.1:5", "9.9.9.9, 203.0.113.7")
+	r.Header.Set("CF-Connecting-IP", "2001:db8::5")
+	if got := cf.clientIP(r); got != "2001:db8::5" {
+		t.Fatal(got)
+	}
+	if got := on.clientIP(r); got != "203.0.113.7" {
+		t.Fatal("CF-Connecting-IP read without cloudflared:", got)
+	}
+	r = mk("198.51.100.1:5", "")
+	r.Header.Set("CF-Connecting-IP", "2001:db8::5")
+	if got := cf.clientIP(r); got != "198.51.100.1" {
+		t.Fatal("CF-Connecting-IP from a non-loopback peer:", got)
+	}
+	if got := cf.clientIP(mk("127.0.0.1:5", "203.0.113.7")); got != "203.0.113.7" {
+		t.Fatal("no CF header, fall back to XFF:", got)
 	}
 	if got := on.clientIP(mk("[::1]:5", "garbage")); got != "::1" {
 		t.Fatal(got)
@@ -404,4 +423,92 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("condition not reached")
+}
+
+func getUA(t *testing.T, url, ua string) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+func twoPathsEnv(t *testing.T) *env {
+	return newEnv(t, func(c *config.Config, u *users.User) {
+		u.HStun = []users.HLine{{Name: "Helsinki", Line: pairLine(t, "Helsinki")}, {Name: "Jery", Line: pairLine(t, "Jery")}}
+		c.Static.Prepend = []string{"vless://static@s.example.org:443#static"}
+	})
+}
+
+func TestPTunnelGetsOnlyHStunLines(t *testing.T) {
+	e := twoPathsEnv(t)
+	for _, tc := range []struct{ name, query, ua string }{
+		{"user agent", "", "PTunnel/0.6.0 (android)"},
+		{"client query", "?client=ptunnel", "Mozilla/5.0"},
+		{"client query no UA", "?client=ptunnel", ""},
+	} {
+		resp, body := getUA(t, e.url(tc.query), tc.ua)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %s", tc.name, resp.Status)
+		}
+		lines := subs.Decode([]byte(body))
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "hstun://") || !strings.HasSuffix(lines[0], "#Helsinki") || !strings.HasSuffix(lines[1], "#Jery") {
+			t.Fatalf("%s: lines %q", tc.name, lines)
+		}
+		if strings.Contains(body, "vless") {
+			t.Fatalf("%s: upstream link leaked into the PTunnel answer", tc.name)
+		}
+		// the headers still come from the upstream panel
+		if resp.Header.Get("Subscription-Userinfo") != "upload=10; download=20; total=1000; expire=1893456000" ||
+			resp.Header.Get("Profile-Update-Interval") != "6" || subs.TitleText(resp.Header.Get("Profile-Title")) != "Panel Title" ||
+			resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Vary"), "User-Agent") {
+			t.Fatalf("%s: headers %v", tc.name, resp.Header)
+		}
+	}
+	// plain and json keep their shape, still hstun only
+	_, plain := getUA(t, e.url("?format=plain"), "PTunnel/0.6.0")
+	if strings.Count(plain, "\n") != 2 || strings.Contains(plain, "vless") || !strings.HasPrefix(plain, "hstun://") {
+		t.Fatalf("plain: %q", plain)
+	}
+	_, js := getUA(t, e.url("?format=json"), "PTunnel/0.6.0")
+	var arr []map[string]any
+	if err := json.Unmarshal([]byte(js), &arr); err != nil || len(arr) != 2 || arr[0]["remarks"] != "Helsinki" {
+		t.Fatalf("json: %v %s", err, js)
+	}
+}
+
+func TestOtherClientsKeepTheMergedSub(t *testing.T) {
+	e := twoPathsEnv(t)
+	for _, ua := range []string{"", "v2rayNG/1.9", "Hiddify/2.0", "NotPTunnel/1.0", "ptunnel/1.0", "Mozilla PTunnel/1.0"} {
+		_, body := getUA(t, e.url(""), ua)
+		lines := subs.Decode([]byte(body))
+		if len(lines) != 7 || !strings.HasPrefix(lines[0], "vless://static@") || !strings.Contains(strings.Join(lines, "\n"), "trojan://p@b.example.org") {
+			t.Fatalf("UA %q: %d lines %q", ua, len(lines), lines)
+		}
+	}
+	// ?client=other is not a switch
+	_, body := getUA(t, e.url("?client=v2ray"), "")
+	if len(subs.Decode([]byte(body))) != 7 {
+		t.Fatal("an unknown client value changed the answer")
+	}
+}
+
+func TestPTunnelWithPanelDownStillGetsLines(t *testing.T) {
+	e := twoPathsEnv(t)
+	e.panel.down.Store(true)
+	resp, body := getUA(t, e.url(""), "PTunnel/0.6.0")
+	if resp.StatusCode != 200 || len(subs.Decode([]byte(body))) != 2 {
+		t.Fatalf("%s %q", resp.Status, body)
+	}
+	// defaults from the user's own settings fill the headers the panel could not
+	if resp.Header.Get("Profile-Update-Interval") == "" {
+		t.Fatal("no update interval")
+	}
 }

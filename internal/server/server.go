@@ -18,7 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"hsub/internal/asn"
 	"hsub/internal/config"
+	"hsub/internal/reports"
 	"hsub/internal/subs"
 	"hsub/internal/upstream"
 	"hsub/internal/users"
@@ -42,6 +44,19 @@ type Server struct {
 	users atomic.Pointer[users.File]
 	mu    sync.Mutex // guards stamp
 	stamp users.Stamp
+
+	store *reports.Store
+
+	rmu     sync.Mutex
+	lastRep map[string]time.Time // user -> last accepted report
+
+	amu      sync.Mutex // guards the ASN table and its per-user daily counters
+	asnDB    *asn.DB
+	asnStamp users.Stamp
+	asnCheck time.Time
+	asnSeen  bool
+	asnDay   string
+	asnCount map[string]int
 }
 
 // Options are test hooks.
@@ -63,6 +78,11 @@ func New(cfg *config.Config, log *slog.Logger, o Options) (*Server, error) {
 	if s.sleep == nil {
 		s.sleep = time.Sleep
 	}
+	s.lastRep = map[string]time.Time{}
+	s.asnCount = map[string]int{}
+	if cfg.Reports {
+		s.store = reports.NewStore(cfg.DataDir, cfg.ReportDays, cfg.ReportMaxMB, s.now)
+	}
 	s.lim = newLimiter(cfg.Rate.PerMinute, cfg.Rate.Burst, s.now)
 	s.fetch = o.Fetch
 	if s.fetch == nil {
@@ -83,6 +103,11 @@ func New(cfg *config.Config, log *slog.Logger, o Options) (*Server, error) {
 	}
 	if err := s.Reload(); err != nil {
 		return nil, err
+	}
+	if s.store != nil {
+		if err := s.store.Prune(); err != nil {
+			log.Warn("report retention failed", "err", err)
+		}
 	}
 	return s, nil
 }
@@ -166,8 +191,13 @@ func (s *Server) clientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if s.cfg.TrustProxy {
+	if s.cfg.TrustProxy.On() {
 		if a, err := netip.ParseAddr(host); err == nil && a.Unmap().IsLoopback() {
+			if s.cfg.TrustProxy.Cloudflare() {
+				if p, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+					return p.Unmap().String()
+				}
+			}
 			// the proxy appends the address it saw; the rightmost entry is the one we can trust
 			parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 			if p, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
@@ -185,12 +215,26 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	path, route := r.URL.Path, ""
+	for _, rt := range []string{"report", "asn"} {
+		if p, ok := strings.CutSuffix(path, "/"+rt); ok {
+			path, route = p, rt
+			break
+		}
+	}
+	want := http.MethodPost
+	switch route {
+	case "":
+		want = ""
+	case "asn":
+		want = http.MethodGet
+	}
+	if want == "" && r.Method != http.MethodGet && r.Method != http.MethodHead || want != "" && r.Method != want {
 		s.decoyPage(w)
 		return
 	}
-	token, ok := s.matchPath(r.URL.Path)
-	if !ok {
+	token, ok := s.matchPath(path)
+	if !ok || route == "report" && !s.cfg.Reports {
 		s.decoyPage(w)
 		return
 	}
@@ -199,7 +243,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.decoyPage(w)
 		return
 	}
-	s.respond(w, r, u, ip)
+	switch route {
+	case "report":
+		s.handleReport(w, r, u, ip)
+	case "asn":
+		s.handleASN(w, u, ip)
+	default:
+		s.respond(w, r, u, ip)
+	}
 }
 
 func (s *Server) matchPath(p string) (string, bool) {
@@ -251,6 +302,13 @@ func (s *Server) fetchAll(ctx context.Context, urls []string) []fetched {
 	return out
 }
 
+// ptunnelClient reports whether the request comes from PTunnel: its User-Agent starts with "PTunnel/", or the
+// URL says ?client=ptunnel (for a client that cannot set its User-Agent). PTunnel refuses subscriptions that
+// carry upstream links, so it is answered with the user's hstun lines only.
+func ptunnelClient(r *http.Request) bool {
+	return strings.HasPrefix(r.UserAgent(), "PTunnel/") || r.URL.Query().Get("client") == "ptunnel"
+}
+
 func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, ip string) {
 	format := r.URL.Query().Get("format")
 	switch format {
@@ -285,7 +343,22 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 	var body []byte
 	ctype := "text/plain; charset=utf-8"
 	n := len(hl)
-	if format == "json" {
+	onlyHStun := ptunnelClient(r)
+	if onlyHStun {
+		// the upstream was fetched for its headers only; its links and the static lines stay out
+		if len(hl) == 0 {
+			s.log.Warn("PTunnel asked, but the user has no hstun lines", "user", u.Name)
+		}
+		switch format {
+		case "json":
+			body, _ = subs.MergeJSON(nil, hl)
+			ctype = "application/json; charset=utf-8"
+		case "plain":
+			body = subs.Plain(hlines)
+		default:
+			body = subs.Encode(hlines)
+		}
+	} else if format == "json" {
 		var raws [][]byte
 		for _, f := range ok {
 			raws = append(raws, f.Body)
@@ -319,10 +392,14 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 		}
 	}
 	s.headers(w, u, ok)
+	if onlyHStun && s.cfg.Reports {
+		w.Header().Set("PTunnel-Report", "1") // this server takes diagnostics reports at <url>/report
+	}
+	w.Header().Add("Vary", "User-Agent")
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
-	s.log.Info("served", "user", u.Name, "ip", ip, "format", format, "lines", n, "upstreams_failed", failed, "stale", stale)
+	s.log.Info("served", "user", u.Name, "ip", ip, "format", format, "hstun_only", onlyHStun, "lines", n, "upstreams_failed", failed, "stale", stale)
 }
 
 func safeHeader(v string) bool {
@@ -341,6 +418,20 @@ func (s *Server) headers(w http.ResponseWriter, u *users.User, ok []upstream.Res
 		}
 	}
 	set("Subscription-Userinfo", m.UserInfo)
+	// usage the exits reported (hsub user set-usage) wins over the panel's numbers
+	if up, down, total, exp, have := users.SumUsage(u.Usage, time.Now(), s.cfg.UsageMaxAge.D()); have {
+		if total == 0 {
+			total = u.Total
+		}
+		if exp == 0 {
+			exp = u.Expire
+		}
+		v := fmt.Sprintf("upload=%d; download=%d; total=%d", up, down, total)
+		if exp > 0 {
+			v += fmt.Sprintf("; expire=%d", exp)
+		}
+		h.Set("Subscription-Userinfo", v)
+	}
 	if h.Get("Subscription-Userinfo") == "" && (u.Total > 0 || u.Expire > 0) {
 		set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=0; total=%d; expire=%d", u.Total, u.Expire))
 	}

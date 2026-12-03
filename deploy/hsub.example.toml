@@ -9,8 +9,18 @@ public_base = "https://sub.example.org"
 
 users_file = "/etc/hsub/users.json"
 
-# Trust X-Forwarded-For (its last entry) when the peer is loopback, so the rate limit sees the real client.
+# Trust the proxy when the peer is loopback, so the rate limit and /asn see the real client:
+#   true          the last X-Forwarded-For entry (nginx, Caddy)
+#   "cloudflared" CF-Connecting-IP (cloudflared, falls back to X-Forwarded-For)
 trust_proxy = false
+
+# Diagnostics reports from PTunnel (see docs/reports.md). The unit grants write access to /var/lib/hsub (StateDirectory).
+data_dir = "/var/lib/hsub"
+reports = true             # false: no PTunnel-Report header, POST .../report gets the decoy
+report_days = 30           # delete report files older than this
+report_max_mb = 200        # total cap of the report files; the oldest days are deleted first
+
+asn_db = ""                # IP-to-ASN table for GET .../asn; default <data_dir>/ip2asn-combined.tsv.gz (hsub-ctl asn-update)
 
 # User-Agent for upstream (3x-ui) requests.
 user_agent = "v2rayNG/1.9.39"
@@ -18,6 +28,13 @@ user_agent = "v2rayNG/1.9.39"
 default_title = "hsub"
 default_interval = 12      # hours, when neither the upstream nor the user sets one
 reload_poll = "5s"         # users file change check (SIGHUP also reloads)
+
+# Usage the exits report (hsub user set-usage) older than this is ignored and the panel's
+# Subscription-Userinfo is served instead. 0 = never ignore.
+usage_max_age = "72h"
+
+# Optional Telegram alerts for report flags (hsub notify set, hsub report --notify). Missing file = off.
+notify_file = "/etc/hsub/notify.conf"
 
 [cache]
 ttl = "5m"                 # per upstream URL

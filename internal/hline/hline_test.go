@@ -54,3 +54,30 @@ func TestNormalizeRename(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestParseImportLinesAndJSON(t *testing.T) {
+	body := base64.StdEncoding.EncodeToString([]byte("server=h.example.org:443\ncarrier=ws\nsecret=00ff\nuser=0123456789abcdef\n"))
+	body2 := base64.StdEncoding.EncodeToString([]byte("server=cf.example.org:443\ncarrier=chunk\nsecret=00ff\nuser=0123456789abcdef\nconnect=1.2.3.4:443\n"))
+	l1 := Format(body, "Helsinki · ws direct")
+	l2 := Format(body2, "")
+	got, err := ParseImport([]byte("# private\n\n"+l1+"\n  "+l2+"  \n"+l1+"\n"), "alice")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v %v", err, got)
+	}
+	if got[0].Name != "Helsinki · ws direct" || got[1].Name != "alice" || !strings.HasSuffix(got[1].Line, "#alice") {
+		t.Fatalf("names: %+v", got)
+	}
+	js := `{"private":true,"user":"alice","exit":"Jery","lines":[{"name":"Jery · chunk CF","path":"cf","line":"` + l2 + `"},{"name":"","line":"` + l1 + `"}]}`
+	got, err = ParseImport([]byte(js), "alice")
+	if err != nil || len(got) != 2 || got[0].Name != "Jery · chunk CF" || got[1].Name != "Helsinki · ws direct" {
+		t.Fatalf("json: %v %+v", err, got)
+	}
+	if got, err = ParseImport([]byte(`[{"name":"x","line":"`+l1+`"}]`), "a"); err != nil || len(got) != 1 || got[0].Name != "x" {
+		t.Fatalf("array: %v %+v", err, got)
+	}
+	for _, bad := range []string{"", "# only a comment\n", "hstun://%%%", "vless://u@h:1#x", `{"lines":[]}`, `{not json`, "hstun://" + base64.StdEncoding.EncodeToString([]byte("server=a:1\n"))} {
+		if _, err := ParseImport([]byte(bad), "a"); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

@@ -13,10 +13,12 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"hsub/internal/config"
 	"hsub/internal/server"
 	"hsub/internal/subs"
+	"hsub/internal/users"
 )
 
 const pairSecret = "deadbeefcafe0011"
@@ -230,5 +232,131 @@ func TestUsageErrors(t *testing.T) {
 	out.Reset()
 	if err := run([]string{"version"}, &out, io.Discard); err != nil || !strings.Contains(out.String(), version) {
 		t.Fatal(err)
+	}
+}
+
+func lineOf(server, name string) string {
+	b := base64.StdEncoding.EncodeToString([]byte("server=" + server + "\ncarrier=ws\nsecret=" + pairSecret + "\nuser=0123456789abcdef\n"))
+	return "hstun://" + b + "#" + strings.ReplaceAll(name, " ", "%20")
+}
+
+func TestSetHStunFromFileAndStdin(t *testing.T) {
+	e := newTenv(t, "")
+	e.hsub("user", "add", "alice", "--upstream", "https://panel.example.org:2096/sub/x", "--hstun-pair", pairCode(), "--hstun-name", "Old")
+	dir := t.TempDir()
+	l1, l2, l3 := lineOf("a.example.org:443", "Helsinki - ws direct"), lineOf("cf.example.org:443", "Helsinki - chunk CF"), lineOf("j.example.org:443", "Jery - ws direct")
+	f1 := filepath.Join(dir, "lines.txt")
+	_ = os.WriteFile(f1, []byte("# private\n"+l1+"\n"+l2+"\n"), 0o600)
+	out := e.hsub("user", "set-hstun", "alice", "--file", f1)
+	if !strings.Contains(out, "updated") || strings.Contains(out, pairSecret) {
+		t.Fatal(out)
+	}
+	show := e.hsub("user", "show", "alice")
+	if strings.Contains(show, "Old") || !strings.Contains(show, "Helsinki - ws direct") || !strings.Contains(show, "Helsinki - chunk CF") {
+		t.Fatalf("--file did not replace:\n%s", show)
+	}
+	// --add-file from stdin in the --json form, with one duplicate that is not added twice
+	js := `{"private":true,"user":"alice","lines":[{"name":"Jery - ws direct","line":"` + l3 + `"},{"name":"x","line":"` + l1 + `"}]}`
+	stdin = strings.NewReader(js)
+	defer func() { stdin = os.Stdin }()
+	e.hsub("user", "set-hstun", "alice", "--add-file", "-")
+	list := e.hsub("user", "show", "alice")
+	if strings.Count(list, "hstun:") != 3 || strings.Contains(list, "renamed") || !strings.Contains(list, "Jery - ws direct") || !strings.Contains(list, "Helsinki - chunk CF") {
+		t.Fatalf("--add-file:\n%s", list)
+	}
+	// replacing from stdin again leaves exactly those lines
+	stdin = strings.NewReader(l3 + "\n")
+	e.hsub("user", "set-hstun", "alice", "--file", "-")
+	if got := e.hsub("user", "show", "alice"); strings.Count(got, "hstun:") != 1 {
+		t.Fatalf("replace:\n%s", got)
+	}
+	// errors leave the user as it is
+	for _, args := range [][]string{
+		{"user", "set-hstun", "alice", "--file", filepath.Join(dir, "missing")},
+		{"user", "set-hstun", "alice", "--file", f1, "--add-file", f1},
+		{"user", "set-hstun", "nobody", "--file", f1},
+	} {
+		if _, err := e.try(args...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	bad := filepath.Join(dir, "bad.txt")
+	_ = os.WriteFile(bad, []byte("vless://u@h:1#x\n"), 0o600)
+	if _, err := e.try("user", "set-hstun", "alice", "--file", bad); err == nil {
+		t.Fatal("accepted a non-hstun line")
+	}
+	if got := e.hsub("user", "show", "alice"); strings.Count(got, "hstun:") != 1 {
+		t.Fatalf("a failed import changed the user:\n%s", got)
+	}
+}
+
+// Usage the exits report (hstun-ctl user usage NAME --json) is stored per exit, summed over exits and
+// served as Subscription-Userinfo instead of the panel's header; stale records are ignored.
+func TestSetUsageAndHeader(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Subscription-Userinfo", "upload=1; download=2; total=3; expire=4")
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte("vless://a@x.example.org:443#one\n"))))
+	}))
+	defer panel.Close()
+	e := newTenv(t, "[decoy]\nmin_delay_ms = 0\nmax_delay_ms = 0\n")
+	out := e.hsub("user", "add", "alice", "--upstream", panel.URL+"/sub/x")
+	tok := regexp.MustCompile(`basepath1/([A-Za-z0-9_-]{22,})`).FindStringSubmatch(out)[1]
+	cfg, _ := config.Load(e.cfgPath)
+	s, err := server.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), server.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	header := func() string {
+		resp, err := http.Get(ts.URL + "/basepath1/" + tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.Header.Get("Subscription-Userinfo")
+	}
+	if h := header(); h != "upload=1; download=2; total=3; expire=4" {
+		t.Fatalf("without stored usage the upstream header must pass: %q", h)
+	}
+	now := time.Now().Unix()
+	put := func(js string, args ...string) {
+		stdin = strings.NewReader(js)
+		defer func() { stdin = os.Stdin }()
+		e.hsub(append([]string{"user", "set-usage", "alice", "--file", "-"}, args...)...)
+		if err := s.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(fmt.Sprintf(`{"id":"0123456789ab","name":"alice","up":100,"down":900,"quota":5000,"expires":2000000000,"exit":"helsinki","updated":%d}`, now))
+	if h := header(); h != "upload=100; download=900; total=5000; expire=2000000000" {
+		t.Fatalf("one exit: %q", h)
+	}
+	put(fmt.Sprintf(`{"up":10,"down":20,"quota":1000,"expires":1900000000,"updated":%d}`, now), "--exit", "jery")
+	put(fmt.Sprintf(`{"up":1,"down":2,"quota":0,"expires":0,"exit":"helsinki","updated":%d}`, now))
+	if h := header(); h != "upload=11; download=22; total=1000; expire=1900000000" {
+		t.Fatalf("two exits, the second push of one exit replaces its record: %q", h)
+	}
+	if out := e.hsub("user", "show", "alice"); !strings.Contains(out, "usage:     jery") || !strings.Contains(out, "usage:     helsinki") {
+		t.Fatal(out)
+	}
+	// stale records are ignored: back to the upstream header
+	put(`{"up":7,"down":7,"exit":"jery","updated":1000000000}`)
+	put(`{"up":7,"down":7,"exit":"helsinki","updated":1000000000}`)
+	if h := header(); h != "upload=1; download=2; total=3; expire=4" {
+		t.Fatalf("stale usage must be ignored: %q", h)
+	}
+	// bad input
+	stdin = strings.NewReader(`{"down":1}`)
+	if _, err := e.try("user", "set-usage", "alice", "--file", "-"); err == nil {
+		t.Fatal("usage without up was accepted")
+	}
+	stdin = os.Stdin
+	if _, err := e.try("user", "set-usage", "alice"); err == nil {
+		t.Fatal("set-usage without --file was accepted")
+	}
+	e.hsub("user", "set-usage", "alice", "--clear")
+	if f, _ := users.Read(e.users); len(f.Find("alice").Usage) != 0 {
+		t.Fatal("--clear kept usage")
 	}
 }
