@@ -352,6 +352,9 @@ func netLabel(n Network) string {
 	return "unknown network"
 }
 
+// Problems lists what is wrong in one user's summary (the `!` lines of the text report).
+func Problems(u UserSum) []string { return problems(u) }
+
 func problems(u UserSum) []string {
 	var out []string
 	flagged := map[string]bool{}

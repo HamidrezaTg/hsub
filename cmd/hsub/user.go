@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -103,7 +104,7 @@ func userURL(cfg *config.Config, u *users.User) string {
 
 func cmdUser(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("user: add|list|show|rotate-token|disable|enable|remove|set-hstun")
+		return errors.New("user: add|list|show|rotate-token|disable|enable|remove|set-hstun|set-usage")
 	}
 	sub, args := args[0], args[1:]
 	fs := newFlagSet("user " + sub)
@@ -119,6 +120,7 @@ func cmdUser(args []string, out io.Writer) error {
 		add       = fs.Bool("add", false, "add to the existing hstun lines instead of replacing them")
 		clear     = fs.Bool("clear", false, "remove all hstun lines")
 		file      = fs.String("file", "", "set-hstun: replace the hstun lines with the output of `hstun-ctl user lines` (a file, or - for stdin; lines or --json)")
+		exitName  = fs.String("exit", "", "set-usage: the exit this record is from (default: the \"exit\" field of the JSON, else \"default\")")
 		addFile   = fs.String("add-file", "", "set-hstun: add the lines of that output (a file, or -) to the existing ones")
 	)
 	fs.Var(&ups, "upstream", "3x-ui subscription URL (repeatable)")
@@ -202,6 +204,9 @@ func cmdUser(args []string, out io.Writer) error {
 			p, _ := hline.Parse(h.Line)
 			fmt.Fprintf(out, "hstun:     %s  [%s]\n", h.Name, hline.KeyID(p.Body))
 		}
+		for _, r := range u.Usage {
+			fmt.Fprintf(out, "usage:     %s  up %d  down %d  quota %d  expire %d  updated %s\n", r.Exit, r.Up, r.Down, r.Quota, r.Expire, time.Unix(r.Updated, 0).UTC().Format(time.RFC3339))
+		}
 		fmt.Fprintln(out, "(hsub user show NAME --url prints the secret URL)")
 		return nil
 	case "rotate-token":
@@ -239,6 +244,26 @@ func cmdUser(args []string, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "user %s removed\n", name)
+		return nil
+	case "set-usage":
+		if *clear {
+			if err := mutate(path, name, func(x *users.User) error { x.Usage = nil; return nil }); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "user %s: stored usage removed\n", name)
+			return nil
+		}
+		if *file == "" {
+			return errors.New("give --file FILE (or - for stdin): the output of `hstun-ctl user usage NAME --json`; --clear removes the stored usage")
+		}
+		rec, err := readUsage(*file, *exitName)
+		if err != nil {
+			return err
+		}
+		if err := mutate(path, name, func(x *users.User) error { x.SetUsage(rec); return nil }); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "user %s: usage of exit %s stored (up %d, down %d, quota %d)\n", name, rec.Exit, rec.Up, rec.Down, rec.Quota)
 		return nil
 	case "set-hstun":
 		lines, err := hf.build(name)
@@ -365,4 +390,57 @@ func redactURL(s string) string {
 		return "?"
 	}
 	return u.Scheme + "://" + upstream.Host(s) + "/..."
+}
+
+// readUsage reads `hstun-ctl user usage NAME --json` from a file or stdin (-). It takes up, down, quota
+// (or total_quota), expires (or expire), exit and updated; nothing else is kept, so the key-free JSON of
+// the exit is all that is needed.
+func readUsage(src, exit string) (users.UsageRec, error) {
+	var rec users.UsageRec
+	var r io.Reader = stdin
+	if src != "-" {
+		f, err := os.Open(src)
+		if err != nil {
+			return rec, err
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
+	if err != nil {
+		return rec, err
+	}
+	if len(b) > 1<<20 {
+		return rec, errors.New("usage JSON is larger than 1 MiB")
+	}
+	var in struct {
+		Exit       string `json:"exit"`
+		Up         *int64 `json:"up"`
+		Down       *int64 `json:"down"`
+		Quota      int64  `json:"quota"`
+		TotalQuota int64  `json:"total_quota"`
+		Expires    int64  `json:"expires"`
+		Expire     int64  `json:"expire"`
+		Updated    int64  `json:"updated"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return rec, fmt.Errorf("usage JSON: %w", err)
+	}
+	if in.Up == nil || in.Down == nil || *in.Up < 0 || *in.Down < 0 {
+		return rec, errors.New("usage JSON needs non-negative up and down (bytes)")
+	}
+	rec = users.UsageRec{Exit: exit, Up: *in.Up, Down: *in.Down, Quota: max(in.Quota, in.TotalQuota), Expire: max(in.Expires, in.Expire), Updated: in.Updated}
+	if rec.Exit == "" {
+		rec.Exit = in.Exit
+	}
+	if rec.Exit == "" {
+		rec.Exit = "default"
+	}
+	if len(rec.Exit) > 64 || strings.ContainsAny(rec.Exit, "\r\n\x00") {
+		return rec, errors.New("exit name must be at most 64 characters")
+	}
+	if rec.Updated <= 0 {
+		rec.Updated = time.Now().Unix()
+	}
+	return rec, nil
 }

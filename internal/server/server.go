@@ -418,6 +418,20 @@ func (s *Server) headers(w http.ResponseWriter, u *users.User, ok []upstream.Res
 		}
 	}
 	set("Subscription-Userinfo", m.UserInfo)
+	// usage the exits reported (hsub user set-usage) wins over the panel's numbers
+	if up, down, total, exp, have := users.SumUsage(u.Usage, time.Now(), s.cfg.UsageMaxAge.D()); have {
+		if total == 0 {
+			total = u.Total
+		}
+		if exp == 0 {
+			exp = u.Expire
+		}
+		v := fmt.Sprintf("upload=%d; download=%d; total=%d", up, down, total)
+		if exp > 0 {
+			v += fmt.Sprintf("; expire=%d", exp)
+		}
+		h.Set("Subscription-Userinfo", v)
+	}
 	if h.Get("Subscription-Userinfo") == "" && (u.Total > 0 || u.Expire > 0) {
 		set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=0; total=%d; expire=%d", u.Total, u.Expire))
 	}

@@ -105,15 +105,18 @@ type Config struct {
 	ReportDays    int      `toml:"report_days"`   // keep report files this many days
 	ReportMaxMB   int      `toml:"report_max_mb"` // total size cap of the report files; the oldest days go first
 	ASNDB         string   `toml:"asn_db"`        // iptoasn.com ip2asn-combined.tsv(.gz); default <data_dir>/ip2asn-combined.tsv.gz
+	NotifyFile    string   `toml:"notify_file"`   // Telegram bot token and chat id (hsub notify set); missing = no notifications
 	UserAgent     string   `toml:"user_agent"`
 	ReloadPoll    Duration `toml:"reload_poll"`
 	DefaultTitle  string   `toml:"default_title"`
 	DefaultPeriod int      `toml:"default_interval"`
-	Decoy         Decoy    `toml:"decoy"`
-	Cache         Cache    `toml:"cache"`
-	Rate          Rate     `toml:"rate"`
-	Static        Static   `toml:"static"`
-	XUI           XUI      `toml:"xui"`
+	// UsageMaxAge: stored usage (hsub user set-usage) older than this is ignored and the upstream header is used.
+	UsageMaxAge Duration `toml:"usage_max_age"`
+	Decoy       Decoy    `toml:"decoy"`
+	Cache       Cache    `toml:"cache"`
+	Rate        Rate     `toml:"rate"`
+	Static      Static   `toml:"static"`
+	XUI         XUI      `toml:"xui"`
 }
 
 var basePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
@@ -135,10 +138,12 @@ func Defaults() Config {
 		Reports:       true,
 		ReportDays:    30,
 		ReportMaxMB:   200,
+		NotifyFile:    "/etc/hsub/notify.conf",
 		UserAgent:     "v2rayNG/1.9.39",
 		ReloadPoll:    Duration(5 * time.Second),
 		DefaultTitle:  "hsub",
 		DefaultPeriod: 12,
+		UsageMaxAge:   Duration(72 * time.Hour),
 		Decoy:         Decoy{MinDelayMS: 20, MaxDelayMS: 200},
 		Cache: Cache{TTL: Duration(5 * time.Minute), StaleMax: Duration(24 * time.Hour),
 			Timeout: Duration(10 * time.Second), MaxBody: 1 << 20},
@@ -183,6 +188,9 @@ func (c *Config) Validate() error {
 	}
 	if c.DefaultPeriod < 1 {
 		return errors.New("default_interval must be at least 1 (hours)")
+	}
+	if c.UsageMaxAge.D() < 0 {
+		return errors.New("usage_max_age must not be negative (0 = never ignore stored usage)")
 	}
 	if c.ReloadPoll.D() < time.Second {
 		return errors.New("reload_poll must be at least 1s")
