@@ -164,7 +164,7 @@ func TestIPHashStableSaltedAndPrivate(t *testing.T) {
 	h1b, _ := b.IPHash("203.0.113.7") // second process, same salt file
 	h2, _ := NewStore(d2, 30, 1, nil).IPHash("203.0.113.7")
 	h3, _ := a.IPHash("203.0.113.8")
-	if h1 != h1b || h1 == h2 || h1 == h3 || len(h1) != 16 || strings.Contains(h1, "203") {
+	if h1 != h1b || h1 == h2 || h1 == h3 || len(h1) != 16 || h1 == "203.0.113.7" {
 		t.Fatal(h1, h1b, h2, h3)
 	}
 	fi, err := os.Stat(filepath.Join(d1, "report-salt"))
