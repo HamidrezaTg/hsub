@@ -54,7 +54,7 @@ The server notices changes to the users file within 5 seconds (or `hsub-ctl relo
 |---|---|
 | `user add NAME --upstream URL [--upstream URL] [--json-upstream URL] [--hstun L] [--hstun-pair P --hstun-name N] [--title T] [--interval H] [--total BYTES] [--expire UNIX]` | create |
 | `user list` | names, state, counts, hstun key ids only (never the keys) |
-| `user show NAME [--url]` | details; `--url` prints the secret URL (needs `public_base`) |
+| `user show NAME [--url]` | details; `--url` prints the secret URL (needs `public_base`) and, under it, the URL on each `mirrors` base |
 | `user rotate-token NAME` | new URL, the old one stops working |
 | `user disable NAME` / `enable NAME` / `remove NAME` | |
 | `user set-hstun NAME [--add] [--clear] --hstun L / --hstun-pair P --hstun-name N` | replace or add hstun lines |
@@ -116,10 +116,19 @@ battery restrictions) once per problem per day (state: `data_dir/notify.state`; 
 ### PTunnel gets only hstun lines
 
 PTunnel refuses a subscription that carries other links (vless, vmess, ...). When the request's `User-Agent` starts with `PTunnel/`,
-or the URL has `?client=ptunnel`, hsub answers with the user's hstun lines only (base64, `?format=plain` and `?format=json` keep their
+or `hstun-agent/` (the hstun agent), or the URL has `?client=ptunnel` or `?client=hstun-agent`, hsub answers with the user's hstun lines only (base64, `?format=plain` and `?format=json` keep their
 shape). The upstream panel is still asked, but only for `Subscription-Userinfo`, `Profile-Update-Interval`, `Profile-Title`,
 `Support-Url` and `Profile-Web-Page-Url`; the static `prepend`/`append` lines are left out too. Every other client keeps getting the
 merged subscription. The answer carries `Vary: User-Agent`; put a cache in front only if it honours that.
+
+### Backup subscription URLs (`mirrors`)
+
+`mirrors = ["https://other.example.org", ...]` lists public bases of other hostnames that reach this same hsub (a second
+Cloudflare name, another fronted address); `https://` only, at most 5. PTunnel and agent answers then carry
+`PTunnel-Mirrors: <mirror1>/<base_path>/<token>, <mirror2>/<base_path>/<token>` so the app can fetch the subscription from another
+name when the main one is blocked. The header is sent only to those clients and only when mirrors are configured. It holds the
+token, so hsub never logs it. Your reverse proxy or tunnel must route each mirror hostname to hsub. `hsub user show NAME --url`
+prints the mirror URLs under the main one.
 
 ### Diagnostics reports from PTunnel
 
@@ -158,7 +167,7 @@ line 1 and the password on line 2, and `sub_base`), `hsub-ctl sync` logs in to t
 
 ## Config
 
-See [deploy/hsub.example.toml](deploy/hsub.example.toml): listen address (loopback by default), `base_path`, `public_base`,
+See [deploy/hsub.example.toml](deploy/hsub.example.toml): listen address (loopback by default), `base_path`, `public_base`, `mirrors`,
 users file, `trust_proxy` (`true` or `"cloudflared"`), report storage (`data_dir`, `reports`, `report_days`, `report_max_mb`, `asn_db`), cache,
 rate limit, decoy, static lines to prepend or append, `[xui]`. Unknown keys are an error.
 
