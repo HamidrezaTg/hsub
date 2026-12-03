@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -98,6 +99,7 @@ type Config struct {
 	Listen        string   `toml:"listen"`
 	BasePath      string   `toml:"base_path"`
 	PublicBase    string   `toml:"public_base"`
+	Mirrors       []string `toml:"mirrors"` // public bases of other hostnames that reach this hsub (PTunnel-Mirrors header), max 5
 	UsersFile     string   `toml:"users_file"`
 	TrustProxy    Trust    `toml:"trust_proxy"`
 	DataDir       string   `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
@@ -197,6 +199,15 @@ func (c *Config) Validate() error {
 	}
 	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
 		return errors.New("public_base must start with https:// (or http://)")
+	}
+	if len(c.Mirrors) > 5 {
+		return errors.New("mirrors: at most 5")
+	}
+	for _, m := range c.Mirrors {
+		u, err := url.Parse(m)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(m, " ,\r\n") {
+			return fmt.Errorf("mirrors: %q must be an https:// base URL (no credentials, query or fragment)", m)
+		}
 	}
 	if c.ReportDays < 1 || c.ReportDays > 3650 {
 		return errors.New("report_days must be between 1 and 3650")

@@ -6,6 +6,9 @@ listen = "127.0.0.1:18480"
 # The secret URL is  <public_base>/<base_path>/<token>. base_path is random, set at install.
 base_path = "CHANGE_ME_base_path"
 public_base = "https://sub.example.org"
+# Backup bases (other hostnames reaching this hsub, https, max 5). PTunnel and the hstun agent get them as
+# "PTunnel-Mirrors: <base>/<base_path>/<token>, ...". Your proxy must route these hostnames here.
+# mirrors = ["https://other.example.org"]
 
 users_file = "/etc/hsub/users.json"
 

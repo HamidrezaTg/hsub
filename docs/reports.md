@@ -6,7 +6,7 @@ Nothing is sent to anyone else; hsub stores it on its own disk.
 
 ## How the app learns that reports are accepted
 
-A subscription response to PTunnel (`User-Agent: PTunnel/...` or `?client=ptunnel`) carries the header
+A subscription response to PTunnel or the hstun agent (`User-Agent: PTunnel/...` or `hstun-agent/...`, or `?client=ptunnel` / `?client=hstun-agent`) carries the header
 `PTunnel-Report: 1` when `reports = true` (the default). The app then posts to the subscription URL plus `/report`.
 
 ## Endpoints
@@ -41,7 +41,7 @@ It keeps IPv4 and IPv6 ranges in sorted arrays and finds the address by binary s
 ```json
 {
   "v": 1,
-  "app": "0.10.0", "os": "android 14", "android_sdk": 34, "net": "wifi|cell|other",
+  "app": "0.10.0", "os": "android 14", "android_sdk": 34, "net": "wifi|cell|other",  // the agent sends os "linux ..."/"windows ..." and net "other"
   "battery_restricted": false,
   "since": 1767225600, "until": 1767312000,
   "paths": [{

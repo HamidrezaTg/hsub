@@ -102,6 +102,15 @@ func userURL(cfg *config.Config, u *users.User) string {
 	return strings.TrimRight(cfg.PublicBase, "/") + p
 }
 
+// mirrorURLs are the user's URL on each configured mirror base.
+func mirrorURLs(cfg *config.Config, u *users.User) []string {
+	var out []string
+	for _, m := range cfg.Mirrors {
+		out = append(out, strings.TrimRight(m, "/")+"/"+cfg.BasePath+"/"+u.Token)
+	}
+	return out
+}
+
 func cmdUser(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("user: add|list|show|rotate-token|disable|enable|remove|set-hstun|set-usage")
@@ -191,6 +200,9 @@ func cmdUser(args []string, out io.Writer) error {
 		}
 		if *showURL {
 			fmt.Fprintln(out, userURL(cfg, u))
+			for _, m := range mirrorURLs(cfg, u) {
+				fmt.Fprintln(out, m)
+			}
 			return nil
 		}
 		fmt.Fprintf(out, "name:      %s\nstate:     %s\ncreated:   %s\ntitle:     %s\ninterval:  %d\n", u.Name, state(*u), u.Created.Format(time.RFC3339), u.Title, u.Interval)

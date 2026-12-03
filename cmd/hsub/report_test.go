@@ -44,11 +44,11 @@ func TestReportCommand(t *testing.T) {
 		`{"key":"a","name":"chunk CF","carrier":"chunk","connects":10,"fails":8,"errors":{"timeout":8}},`+
 		`{"key":"b","name":"Helsinki ws","carrier":"ws","connects":10,"fails":0,"ping_ms":90}],`+
 		`"crashes":[{"at":5,"type":"OOM","stack":"s"}],"logs":["line one"],"networks":[{"net":"cell","asn":58224,"org":"TCI","cc":"IR"}]}`)
-	put(t, data, "bob", now.Add(-48*time.Hour), `{"v":1,"app":"0.9.0","paths":[]}`)
+	put(t, data, "bob", now.Add(-48*time.Hour), `{"v":1,"app":"0.9.0","os":"linux 6.8 amd64","net":"other","paths":[]}`)
 	put(t, data, "alice", now.Add(-10*24*time.Hour), `{"v":1,"app":"0.8.0"}`)
 
 	out := e.hsub("report") // default 7d: alice's recent report, bob's, not the 10-day-old one
-	for _, want := range []string{"alice: 1 report(s)", "bob: 1 report(s)", "app 0.10.0", "chunk CF fails 80% (8 of 10)", "crash(es)", "AS58224 TCI", "mostly timeout"} {
+	for _, want := range []string{"alice: 1 report(s)", "bob: 1 report(s)", "linux 6.8 amd64", "app 0.10.0", "chunk CF fails 80% (8 of 10)", "crash(es)", "AS58224 TCI", "mostly timeout"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
