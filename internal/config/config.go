@@ -99,7 +99,9 @@ type Config struct {
 	Listen        string   `toml:"listen"`
 	BasePath      string   `toml:"base_path"`
 	PublicBase    string   `toml:"public_base"`
-	Mirrors       []string `toml:"mirrors"` // public bases of other hostnames that reach this hsub (PTunnel-Mirrors header), max 5
+	Announce      string   `toml:"announce"`     // a short message every client shows with the subscription (header "Announce"), max 280 characters
+	AnnounceURL   string   `toml:"announce_url"` // the page it points to (header "Announce-Url"), https only
+	Mirrors       []string `toml:"mirrors"`      // public bases of other hostnames that reach this hsub (PTunnel-Mirrors header), max 5
 	UsersFile     string   `toml:"users_file"`
 	TrustProxy    Trust    `toml:"trust_proxy"`
 	DataDir       string   `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
@@ -199,6 +201,15 @@ func (c *Config) Validate() error {
 	}
 	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
 		return errors.New("public_base must start with https:// (or http://)")
+	}
+	if n := len([]rune(c.Announce)); n > 280 || strings.ContainsAny(c.Announce, "\r\n\x00") {
+		return errors.New("announce: at most 280 characters, on one line")
+	}
+	if c.AnnounceURL != "" {
+		u, err := url.Parse(c.AnnounceURL)
+		if c.Announce == "" || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(c.AnnounceURL) > 2048 || strings.ContainsAny(c.AnnounceURL, " ,\r\n") {
+			return errors.New("announce_url: needs announce, and must be an https:// URL without credentials")
+		}
 	}
 	if len(c.Mirrors) > 5 {
 		return errors.New("mirrors: at most 5")

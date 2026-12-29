@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,6 +103,30 @@ func TestMirrors(t *testing.T) {
 		`["https://1.example.org","https://2.example.org","https://3.example.org","https://4.example.org","https://5.example.org","https://6.example.org"]`} {
 		if _, err := Load(write(t, "base_path = \"abcdef123\"\nmirrors = "+s)); err == nil {
 			t.Errorf("accepted: %s", s)
+		}
+	}
+}
+
+func TestAnnounceValidation(t *testing.T) {
+	c := Defaults()
+	c.BasePath = "abcdef123456"
+	c.Announce, c.AnnounceURL = "hello", "https://example.org/x"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("good: %v", err)
+	}
+	for name, mod := range map[string]func(*Config){
+		"url without text": func(c *Config) { c.Announce = "" },
+		"http url":         func(c *Config) { c.AnnounceURL = "http://example.org/x" },
+		"credentials":      func(c *Config) { c.AnnounceURL = "https://u:p@example.org/x" },
+		"two lines":        func(c *Config) { c.Announce = "a\nb" },
+		"too long":         func(c *Config) { c.Announce = strings.Repeat("x", 281) },
+	} {
+		d := Defaults()
+		d.BasePath = "abcdef123456"
+		d.Announce, d.AnnounceURL = "hello", "https://example.org/x"
+		mod(&d)
+		if d.Validate() == nil {
+			t.Errorf("%s accepted", name)
 		}
 	}
 }

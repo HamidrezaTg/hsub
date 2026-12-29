@@ -557,3 +557,21 @@ func TestMirrorsHeader(t *testing.T) {
 		t.Error("header without mirrors")
 	}
 }
+
+func TestAnnounceHeader(t *testing.T) {
+	e := newEnv(t, func(c *config.Config, u *users.User) {
+		c.Announce = "نسخه جدید آمده است"
+		c.AnnounceURL = "https://example.org/get"
+	})
+	for _, ua := range []string{"PTunnel/0.12.0", "hstun-agent/0.11.0", "", "v2rayNG/1.9"} {
+		resp, _ := getUA(t, e.url(""), ua)
+		got, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(resp.Header.Get("Announce"), "base64:"))
+		if err != nil || string(got) != "نسخه جدید آمده است" || resp.Header.Get("Announce-Url") != "https://example.org/get" {
+			t.Errorf("%q: %q %q", ua, resp.Header.Get("Announce"), resp.Header.Get("Announce-Url"))
+		}
+	}
+	none := newEnv(t, nil)
+	if resp, _ := getUA(t, none.url(""), "PTunnel/0.12.0"); resp.Header.Get("Announce") != "" || resp.Header.Get("Announce-Url") != "" {
+		t.Error("announce header without a configured message")
+	}
+}

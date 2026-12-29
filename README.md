@@ -121,6 +121,13 @@ shape). The upstream panel is still asked, but only for `Subscription-Userinfo`,
 `Support-Url` and `Profile-Web-Page-Url`; the static `prepend`/`append` lines are left out too. Every other client keeps getting the
 merged subscription. The answer carries `Vary: User-Agent`; put a cache in front only if it honours that.
 
+### Announcement (`announce`, `announce_url`)
+
+`announce = "..."` (one line, at most 280 characters) is sent to every client as the header `Announce: base64:<text>`, and
+`announce_url = "https://..."` as `Announce-Url`. PTunnel shows the text on the home screen under the subscription's name (a tap
+opens the page); Hiddify reads the same headers. Use it for "new app version", "server moved" or "support: ...". Remove the lines
+and restart to take the message down. The text is public to anyone with a valid subscription URL, so keep secrets out of it.
+
 ### Backup subscription URLs (`mirrors`)
 
 `mirrors = ["https://other.example.org", ...]` lists public bases of other hostnames that reach this same hsub (a second

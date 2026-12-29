@@ -8,6 +8,9 @@ base_path = "CHANGE_ME_base_path"
 public_base = "https://sub.example.org"
 # Backup bases (other hostnames reaching this hsub, https, max 5). PTunnel and the hstun agent get them as
 # "PTunnel-Mirrors: <base>/<base_path>/<token>, ...". Your proxy must route these hostnames here.
+# A short message every app shows with the subscription (Hiddify and PTunnel), and the page it opens. Changes need a restart.
+# announce = "New app version: please update"
+# announce_url = "https://example.org/download"
 # mirrors = ["https://other.example.org"]
 
 users_file = "/etc/hsub/users.json"

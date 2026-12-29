@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -398,6 +399,13 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 		}
 	}
 	s.headers(w, u, ok)
+	if s.cfg.Announce != "" {
+		// base64 keeps any language and the header ASCII; Hiddify and PTunnel read the same "base64:" form
+		w.Header().Set("Announce", "base64:"+base64.StdEncoding.EncodeToString([]byte(s.cfg.Announce)))
+		if s.cfg.AnnounceURL != "" {
+			w.Header().Set("Announce-Url", s.cfg.AnnounceURL)
+		}
+	}
 	if onlyHStun && s.cfg.Reports {
 		w.Header().Set("PTunnel-Report", "1") // this server takes diagnostics reports at <url>/report
 	}
