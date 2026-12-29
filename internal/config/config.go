@@ -96,24 +96,27 @@ type XUI struct {
 }
 
 type Config struct {
-	Listen        string   `toml:"listen"`
-	BasePath      string   `toml:"base_path"`
-	PublicBase    string   `toml:"public_base"`
-	Announce      string   `toml:"announce"`     // a short message every client shows with the subscription (header "Announce"), max 280 characters
-	AnnounceURL   string   `toml:"announce_url"` // the page it points to (header "Announce-Url"), https only
-	Mirrors       []string `toml:"mirrors"`      // public bases of other hostnames that reach this hsub (PTunnel-Mirrors header), max 5
-	UsersFile     string   `toml:"users_file"`
-	TrustProxy    Trust    `toml:"trust_proxy"`
-	DataDir       string   `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
-	Reports       bool     `toml:"reports"`       // accept diagnostics reports from PTunnel
-	ReportDays    int      `toml:"report_days"`   // keep report files this many days
-	ReportMaxMB   int      `toml:"report_max_mb"` // total size cap of the report files; the oldest days go first
-	ASNDB         string   `toml:"asn_db"`        // iptoasn.com ip2asn-combined.tsv(.gz); default <data_dir>/ip2asn-combined.tsv.gz
-	NotifyFile    string   `toml:"notify_file"`   // Telegram bot token and chat id (hsub notify set); missing = no notifications
-	UserAgent     string   `toml:"user_agent"`
-	ReloadPoll    Duration `toml:"reload_poll"`
-	DefaultTitle  string   `toml:"default_title"`
-	DefaultPeriod int      `toml:"default_interval"`
+	Listen      string `toml:"listen"`
+	BasePath    string `toml:"base_path"`
+	PublicBase  string `toml:"public_base"`
+	Announce    string `toml:"announce"`     // a short message every client shows with the subscription (header "Announce"), max 280 characters
+	AnnounceURL string `toml:"announce_url"` // the page it points to (header "Announce-Url"), https only
+	// AnnounceLang holds the same message in other languages, by language tag ("fa", "ar", "zh-cn"): a client whose Accept-Language
+	// names one of them (PTunnel sends its app language) gets that text; any other client gets Announce.
+	AnnounceLang  map[string]string `toml:"announce_lang"`
+	Mirrors       []string          `toml:"mirrors"` // public bases of other hostnames that reach this hsub (PTunnel-Mirrors header), max 5
+	UsersFile     string            `toml:"users_file"`
+	TrustProxy    Trust             `toml:"trust_proxy"`
+	DataDir       string            `toml:"data_dir"`      // state: diagnostics reports and the salt for their address hashes
+	Reports       bool              `toml:"reports"`       // accept diagnostics reports from PTunnel
+	ReportDays    int               `toml:"report_days"`   // keep report files this many days
+	ReportMaxMB   int               `toml:"report_max_mb"` // total size cap of the report files; the oldest days go first
+	ASNDB         string            `toml:"asn_db"`        // iptoasn.com ip2asn-combined.tsv(.gz); default <data_dir>/ip2asn-combined.tsv.gz
+	NotifyFile    string            `toml:"notify_file"`   // Telegram bot token and chat id (hsub notify set); missing = no notifications
+	UserAgent     string            `toml:"user_agent"`
+	ReloadPoll    Duration          `toml:"reload_poll"`
+	DefaultTitle  string            `toml:"default_title"`
+	DefaultPeriod int               `toml:"default_interval"`
 	// UsageMaxAge: stored usage (hsub user set-usage) older than this is ignored and the upstream header is used.
 	UsageMaxAge Duration `toml:"usage_max_age"`
 	Decoy       Decoy    `toml:"decoy"`
@@ -124,6 +127,9 @@ type Config struct {
 }
 
 var basePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// langTagRe is a lowercase language tag: "fa", "zh", "zh-cn".
+var langTagRe = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{2,8})?$`)
 
 // ASNPath is the IP-to-ASN table file.
 func (c *Config) ASNPath() string {
@@ -204,6 +210,14 @@ func (c *Config) Validate() error {
 	}
 	if n := len([]rune(c.Announce)); n > 280 || strings.ContainsAny(c.Announce, "\r\n\x00") {
 		return errors.New("announce: at most 280 characters, on one line")
+	}
+	for tag, text := range c.AnnounceLang {
+		if !langTagRe.MatchString(tag) {
+			return fmt.Errorf("announce_lang: %q is not a lowercase language tag like fa or zh-cn", tag)
+		}
+		if c.Announce == "" || text == "" || len([]rune(text)) > 280 || strings.ContainsAny(text, "\r\n\x00") {
+			return fmt.Errorf("announce_lang.%s: needs announce, and at most 280 characters on one line", tag)
+		}
 	}
 	if c.AnnounceURL != "" {
 		u, err := url.Parse(c.AnnounceURL)

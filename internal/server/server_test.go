@@ -558,6 +558,37 @@ func TestMirrorsHeader(t *testing.T) {
 	}
 }
 
+func TestAnnounceByLanguage(t *testing.T) {
+	e := newEnv(t, func(c *config.Config, u *users.User) {
+		c.Announce = "new version"
+		c.AnnounceURL = "https://example.org/get"
+		c.AnnounceLang = map[string]string{"fa": "نسخه جدید"}
+	})
+	get := func(lang string) (string, string) {
+		req, _ := http.NewRequest("GET", e.url(""), nil)
+		req.Header.Set("User-Agent", "PTunnel/0.12.1")
+		if lang != "" {
+			req.Header.Set("Accept-Language", lang)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		b, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(resp.Header.Get("Announce"), "base64:"))
+		return string(b), resp.Header.Get("Vary")
+	}
+	if got, vary := get("fa"); got != "نسخه جدید" || !strings.Contains(vary, "Accept-Language") {
+		t.Errorf("fa: %q vary %q", got, vary)
+	}
+	if got, _ := get("en-US"); got != "new version" {
+		t.Errorf("en: %q", got)
+	}
+	if got, _ := get(""); got != "new version" {
+		t.Errorf("none: %q", got)
+	}
+}
+
 func TestAnnounceHeader(t *testing.T) {
 	e := newEnv(t, func(c *config.Config, u *users.User) {
 		c.Announce = "نسخه جدید آمده است"

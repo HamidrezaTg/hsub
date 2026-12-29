@@ -11,6 +11,8 @@ public_base = "https://sub.example.org"
 # A short message every app shows with the subscription (Hiddify and PTunnel), and the page it opens. Changes need a restart.
 # announce = "New app version: please update"
 # announce_url = "https://example.org/download"
+# The same message in other languages, chosen by the client's Accept-Language (lowercase tags; PTunnel sends its app language):
+# announce_lang = { fa = "نسخه جدید آمده است", zh-cn = "新版本已发布" }
 # mirrors = ["https://other.example.org"]
 
 users_file = "/etc/hsub/users.json"

@@ -128,6 +128,11 @@ merged subscription. The answer carries `Vary: User-Agent`; put a cache in front
 opens the page); Hiddify reads the same headers. Use it for "new app version", "server moved" or "support: ...". Remove the lines
 and restart to take the message down. The text is public to anyone with a valid subscription URL, so keep secrets out of it.
 
+`announce_lang = { fa = "...", ar = "...", zh-cn = "..." }` gives the same message in other languages (lowercase tags, each at
+most 280 characters on one line; `announce` stays the default and is required). The client's `Accept-Language` header picks the
+text: the first language it lists that the config has (`zh-CN` finds `zh-cn`, then `zh`), else `announce`. PTunnel sends its app
+language; other clients send their own or none. The answer then carries `Vary: Accept-Language`.
+
 ### Backup subscription URLs (`mirrors`)
 
 `mirrors = ["https://other.example.org", ...]` lists public bases of other hostnames that reach this same hsub (a second

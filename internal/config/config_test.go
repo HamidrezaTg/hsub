@@ -107,6 +107,31 @@ func TestMirrors(t *testing.T) {
 	}
 }
 
+func TestAnnounceLangValidation(t *testing.T) {
+	c := Defaults()
+	c.BasePath = "abcdef123456"
+	c.Announce = "x"
+	c.AnnounceLang = map[string]string{"fa": "y", "zh-cn": "z"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*Config){
+		"upper-case tag": func(c *Config) { c.AnnounceLang = map[string]string{"FA": "y"} },
+		"not a tag":      func(c *Config) { c.AnnounceLang = map[string]string{"persian": "y"} },
+		"no main text":   func(c *Config) { c.Announce = "" },
+		"empty text":     func(c *Config) { c.AnnounceLang = map[string]string{"fa": ""} },
+		"two lines":      func(c *Config) { c.AnnounceLang = map[string]string{"fa": "a\nb"} },
+		"too long":       func(c *Config) { c.AnnounceLang = map[string]string{"fa": strings.Repeat("x", 281)} },
+	} {
+		d := c
+		d.AnnounceLang = map[string]string{"fa": "y"}
+		mut(&d)
+		if err := d.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestAnnounceValidation(t *testing.T) {
 	c := Defaults()
 	c.BasePath = "abcdef123456"

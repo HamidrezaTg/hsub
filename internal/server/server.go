@@ -400,8 +400,12 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, u *users.User, 
 	}
 	s.headers(w, u, ok)
 	if s.cfg.Announce != "" {
+		text := announceFor(s.cfg.Announce, s.cfg.AnnounceLang, r.Header.Get("Accept-Language"))
+		if len(s.cfg.AnnounceLang) > 0 {
+			w.Header().Add("Vary", "Accept-Language")
+		}
 		// base64 keeps any language and the header ASCII; Hiddify and PTunnel read the same "base64:" form
-		w.Header().Set("Announce", "base64:"+base64.StdEncoding.EncodeToString([]byte(s.cfg.Announce)))
+		w.Header().Set("Announce", "base64:"+base64.StdEncoding.EncodeToString([]byte(text)))
 		if s.cfg.AnnounceURL != "" {
 			w.Header().Set("Announce-Url", s.cfg.AnnounceURL)
 		}
