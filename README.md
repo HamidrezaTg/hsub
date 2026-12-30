@@ -1,5 +1,10 @@
 # hsub
 
+> **hsub moved into hstun.** This repository is archived. The panel, the node agent and everything else of hsub now live in
+> [HamidrezaTg/hstun](https://github.com/HamidrezaTg/hstun) (hstun 0.12.0 and later): `hstun panel ...`, `hstun node-agent ...`,
+> `hstun-ctl panel ...`. Docs: [docs/hsub](https://github.com/HamidrezaTg/hstun/tree/main/docs/hsub). The full history was merged there.
+> To move an existing hsub 0.2.x install: update hstun to 0.12.0 or later, then `hstun-ctl panel adopt-hsub`.
+
 [English](README.md) · [فارسی](README.fa.md)
 
 A small subscription server. It merges, per user, the user's **3x-ui** subscription with the user's **hstun** keys and

@@ -1,5 +1,9 @@
 # hsub
 
+> **hsub به پروژهٔ hstun منتقل شد.** این مخزن بایگانی شده است. پنل و عامل نود و بقیهٔ hsub حالا در
+> [HamidrezaTg/hstun](https://github.com/HamidrezaTg/hstun) (hstun نسخهٔ ۰٫۱۲٫۰ به بعد) هستند: `hstun panel ...`، `hstun node-agent ...`، `hstun-ctl panel ...`.
+> برای انتقال نصب hsub 0.2.x: hstun را به ۰٫۱۲٫۰ یا بالاتر ببرید و `hstun-ctl panel adopt-hsub` را اجرا کنید.
+
 [English](README.md) · [فارسی](README.fa.md)
 
 یک سرور کوچک اشتراک (subscription). برای هر کاربر، اشتراک **3x-ui** او را با کلیدهای **hstun** همان کاربر ادغام می‌کند و نتیجه را روی
